@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from pixlstash.database import _EngineRWLock
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks import TaskType, smart_score_task
 from pixlstash.tasks.base_task import BaseTask
@@ -14,6 +15,8 @@ from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.crash_markers import CrashMarkers
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 from pixlstash.work_planner import WorkPlanner
 
@@ -1370,6 +1373,8 @@ class _FakeTaggingWorkflow:
 class _TagDb:
     def __init__(self, image_root: str):
         self.image_root = image_root
+        self.crash_markers = CrashMarkers(image_root, _EngineRWLock())
+        self.unprocessable_images = UnprocessableImageRegistry()
 
     def run_immediate_read_task(self, fn, *args, **kwargs):
         return {}  # no faces: the crop pass takes the centre-crop fallback

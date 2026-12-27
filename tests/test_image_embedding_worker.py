@@ -1058,7 +1058,7 @@ def test_a_non_finite_vector_is_not_stored_and_its_picture_is_not_retried(
     assert again is None, "the picture was handed out again on the next sweep"
 
 
-def _crash_while_reading(image_root, *file_paths):
+def _crash_while_reading(image_root, *file_paths, reader="ImageEmbeddingTask"):
     """Leave what a process leaves that crashes while it reads *file_paths*."""
     folder = Path(image_root) / CRASH_MARKER_DIR
     folder.mkdir(parents=True, exist_ok=True)
@@ -1067,7 +1067,8 @@ def _crash_while_reading(image_root, *file_paths):
     log = Path(image_root) / "crash.log"
     log.write_text("Fatal Python error: Segmentation fault")
     suspects = {
-        name: {"file": markers._signature(name), "held": alone} for name in file_paths
+        name: {"file": markers._signature(name), "held": alone, "reader": reader}
+        for name in file_paths
     }
     marker = {"log": str(log), "log_size": 0, "suspects": suspects}
     (folder / f"{uuid4().hex}.json").write_text(json.dumps(marker))
@@ -1206,7 +1207,7 @@ markers = crash_markers.CrashMarkers(library, lock)
 assert not markers.is_held(names[0])
 if ending == "killed after an error was handled":
     os.write(crash_markers._crash_log.fileno(), b"access violation")
-with markers.reading(names, SimpleNamespace(is_set=lambda: False)):
+with markers.reading(names, SimpleNamespace(is_set=lambda: False), "TagTask"):
     os.write(1, b"reading")
     if ending == "crash":
         os.abort()
@@ -1300,7 +1301,7 @@ def test_without_a_crash_log_no_marker_is_kept(
     with caplog.at_level(logging.INFO):
         crash_markers.start_crash_log(str(tmp_path))
     markers = CrashMarkers(str(tmp_path), _EngineRWLock())
-    with markers.reading(["a.png"], libpixlstash.Cancel()):
+    with markers.reading(["a.png"], libpixlstash.Cancel(), "TagTask"):
         assert _being_read(tmp_path) == []
     assert faulthandler_off == []
     assert [r.name for r in caplog.records] == [crash_markers.__name__]
@@ -1385,10 +1386,10 @@ def test_a_suspect_is_read_while_nothing_else_is(tmp_path):
     alone = threading.Event()
 
     def read_suspect():
-        with markers.reading(["a.png"], libpixlstash.Cancel()):
+        with markers.reading(["a.png"], libpixlstash.Cancel(), "TagTask"):
             alone.set()
 
-    with markers.reading(["b.png"], libpixlstash.Cancel()):
+    with markers.reading(["b.png"], libpixlstash.Cancel(), "TagTask"):
         thread = threading.Thread(target=read_suspect)
         thread.start()
         assert not alone.wait(0.3)
@@ -1402,9 +1403,25 @@ def test_a_suspect_whose_read_was_cancelled_stays_one(tmp_path):
     _crash_while_reading(tmp_path, "a.png")
     markers = CrashMarkers(str(tmp_path), _EngineRWLock())
     cancel = libpixlstash.Cancel()
-    with markers.reading(["a.png"], cancel):
+    with markers.reading(["a.png"], cancel, "ImageEmbeddingTask"):
         cancel.set()
     assert markers.is_suspect("a.png")
+
+
+def test_only_the_task_that_crashed_on_a_suspect_clears_it(tmp_path):
+    """Wrong if a good read by the tagger clears a picture that crashes the
+    embedding: PixlStash would then crash at every start."""
+    (tmp_path / "a.png").write_bytes(b"a")
+    _crash_while_reading(tmp_path, "a.png", reader="ImageEmbeddingTask")
+
+    def suspect_after_a_read_by(reader):
+        markers = CrashMarkers(str(tmp_path), _EngineRWLock())
+        with markers.reading(["a.png"], libpixlstash.Cancel(), reader):
+            pass
+        return CrashMarkers(str(tmp_path), _EngineRWLock()).is_suspect("a.png")
+
+    assert suspect_after_a_read_by("TagTask")
+    assert not suspect_after_a_read_by("ImageEmbeddingTask")
 
 
 @pytest.mark.parametrize(

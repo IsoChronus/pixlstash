@@ -21,6 +21,7 @@ from pixlstash.services.model_mover import discard_partial
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.atomic_write import replace_file
+from pixlstash.utils.crash_markers import HELD_REASON
 from pixlstash.utils.image_processing.colour_check import needs_opaque_rgb
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
@@ -204,10 +205,7 @@ class ImageEmbeddingTask(BaseTask):
             full_path = os.path.join(image_root, file_path)
             if markers.is_held(file_path):
                 self._db.unprocessable_images.mark_unprocessable(
-                    pid,
-                    full_path,
-                    reason="PixlStash crashed twice while reading it, the second "
-                    "time reading nothing else",
+                    pid, full_path, reason=HELD_REASON
                 )
                 prepared[index] = [(pid, file_path, None, None)]
             elif VideoUtils.is_video_file(full_path) or full_path.lower().endswith(
@@ -225,7 +223,7 @@ class ImageEmbeddingTask(BaseTask):
                 continue
             pictures = [self._batch[index] for index in group]
             file_paths = [file_path for _pid, file_path in pictures]
-            with markers.reading(file_paths, self._preload_cancel):
+            with markers.reading(file_paths, self._preload_cancel, self.type):
                 prepared.update(zip(group, self._preload_stills(pictures)))
         if frames:
             with ThreadPoolExecutor(
@@ -306,7 +304,9 @@ class ImageEmbeddingTask(BaseTask):
             return []
         full_path = os.path.join(self._db.image_root, file_path)
         try:
-            with self._db.crash_markers.reading([file_path], self._preload_cancel):
+            with self._db.crash_markers.reading(
+                [file_path], self._preload_cancel, self.type
+            ):
                 if not VideoUtils.is_multiframe_file(full_path):
                     return self._preload_stills([(pid, file_path)])[0]
                 frames = VideoUtils.extract_representative_video_frames(

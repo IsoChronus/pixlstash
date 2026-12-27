@@ -3,8 +3,8 @@
 Status: **step 3 started.** Torch is gone from the backend (step 1). The crate
 lives in its own repository, github.com/pikselkroken/libpixlstash, and
 PixlStash installs it from PyPI. It decodes pictures and runs CLIP and WD14 from a file to a
-vector or tags (steps 2 and 3). The image embedding task calls it for whole
-batches (step A of "The background task system in Rust").
+vector or tags (steps 2 and 3). The image embedding task and the tag
+task call it (step A of "The background task system in Rust").
 "Progress" is at the end.
 
 ## Goal
@@ -210,7 +210,9 @@ object, so that move stays open.
 6. **No fallback.** The native module is required (see "Shipping"). A
    picture Rust refuses is not handed to Pillow: it is judged by its error,
    as a picture Pillow refused was (step A, "Errors"). A fallback would keep
-   the Python decoders, and removing them is the point.
+   the Python decoders, and removing them is the point. The tag task does not
+   follow this yet: it reads a picture Rust refuses with Pillow, as it did
+   before it called Rust.
 
 ### Step A0: measure first
 
@@ -332,12 +334,13 @@ step B.
   registry judges it by its error, as it judged Pillow's: a read that can
   clear by itself is tried again later, and anything else is held as
   undecodable until the file changes. A JPEG Pillow refuses but Rust opens
-  is used.
-- The embedding task writes a crash marker, a small file in the library
-  folder that names the pictures, before each native call, and removes it
-  after. Python's `faulthandler` writes a crash of the server to `crash.log`
-  beside `server-config.json`. A marker left behind counts only if the same
-  run logged a crash after the call began, so a forced quit counts for
+  is used. The tag task still reads such a picture with Pillow (rule 6) and
+  judges it by Pillow's error.
+- The embedding task and the tag task write a crash marker, a small file in
+  the library folder that names the pictures, before each native call, and
+  remove it after. Python's `faulthandler` writes a crash of the server to
+  `crash.log` beside `server-config.json`. A marker left behind counts only if
+  the same run logged a crash after the call began, so a forced quit counts for
   nothing. After a crash the pictures in the marker are read one at a time.
   One that crashes PixlStash again then is set aside, and the log names it,
   until its file or the version of a library that reads it changes:
@@ -356,7 +359,7 @@ step B.
   libwebp does. A picture can still use 65,536 groups, so `image-webp` is
   held to a memory limit with 160 MiB for its tables, more than libwebp's
   encoder ever writes. A picture over it is refused with a `ValueError`,
-  and held as undecodable like any other picture Rust refuses. Done, with
+  like any other picture Rust refuses (rule 6). Done, with
   tests under a memory limit. Go back to crates.io once a release has the
   fix.
 - `cancel` is an object Python sets. Rust checks it between pictures and,
@@ -687,7 +690,9 @@ repository:
 - Not done:
   - GPU execution providers for the Rust sessions.
   - The other models, and video frames for the tagger.
-  - The tagger's and WD14's prepare functions in the tag task.
+- The tag task reads a still with the tagger's or WD14's prepare function,
+  one call for each picture, and hands the plugins the prepared pictures as
+  it did before. The second argument `prepared` was not needed.
 
 libpixlstash 0.2.0 is on PyPI and crates.io, with wheels for Linux x86-64 and
 aarch64, Apple Silicon macOS and Windows x64. PixlStash depends on it in

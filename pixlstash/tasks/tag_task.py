@@ -2,10 +2,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from sqlalchemy import func, update as sa_update
 from sqlmodel import Session, select, delete
+import logging
 import os
 import shutil
 import threading
 import time
+import numpy as np
 from sqlalchemy.exc import IntegrityError
 
 from PIL import Image as PILImage
@@ -27,6 +29,8 @@ from pixlstash.db_models.tag_prediction import (
     is_plugin_model_version,
     TagPrediction,
 )
+from pixlstash.native import libpixlstash
+from pixlstash.utils.crash_markers import HELD_REASON
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.image_processing.face_utils import expand_bbox_to_square
@@ -65,6 +69,10 @@ logger = get_logger(__name__)
 # still resolved by the shared loader in `_load_pic`.
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
 
+# Files the preload does not hand to libpixlstash: the frame that is tagged is
+# picked by OpenCV.
+_FRAME_EXTS = _VIDEO_EXTS | {".gif"}
+
 # A face's quality crop is this multiple of its box's long side, so the chin,
 # hairline and both eyes are in the window however large the face is (#1648).
 FACE_CROP_SCALE = 1.4
@@ -90,6 +98,36 @@ CROP_TAGS_BY_KIND = {
     "centre": CENTRE_CROP_TAG_WHITELIST,
     "small_face": CENTRE_CROP_TAG_WHITELIST,
 }
+
+
+def _largest_face(faces):
+    """The largest of *faces* that a quality crop can be cut for, or None.
+
+    Raises when a box is not ``[x1, y1, x2, y2]``.
+    """
+    return max(
+        (
+            face
+            for face in faces
+            if face.bbox
+            and getattr(face, "face_index", 0) >= 0
+            # The crop is taken from frame 0; a later frame's box is not in it.
+            and getattr(face, "frame_index", 0) == 0
+        ),
+        key=lambda face: max(
+            0,
+            (float(face.bbox[2]) - float(face.bbox[0]))
+            * (float(face.bbox[3]) - float(face.bbox[1])),
+        ),
+        default=None,
+    )
+
+
+def _crop_key(file_path, face, kind: str) -> str:
+    """What the crop pass calls a quality crop of *kind*."""
+    if kind in ("face", "upscaled_face"):
+        return f"{file_path}#face{face.id}"
+    return f"{file_path}#centre"
 
 
 def _faces_signature(faces) -> tuple:
@@ -181,7 +219,7 @@ class TagTask(BaseTask):
         self._preload_key: tuple | None = None
         self._preload_lock = threading.Lock()
         self._preload_thread: threading.Thread | None = None
-        self._preload_cancel = threading.Event()
+        self._preload_cancel = libpixlstash.Cancel()
         self._preload_started_at: float | None = None
         self._preload_finished_at: float | None = None
         self._cpu_spillover_enabled = False
@@ -191,7 +229,7 @@ class TagTask(BaseTask):
 
     def on_queued(self) -> None:
         super().on_queued()
-        self._leave_out_special_files()
+        self._leave_out_unsafe_files()
         # Start image preloading immediately so it overlaps with model loading.
         if self._preload_thread is None or not self._preload_thread.is_alive():
             self._preload_cancel.clear()
@@ -216,9 +254,10 @@ class TagTask(BaseTask):
             self._model_preload_thread.start()
         self._model_preload_done.wait()
 
-    def _leave_out_special_files(self) -> None:
-        """Take each picture whose file is not a regular file out of the batch,
-        marked unprocessable, before anything opens it.
+    def _leave_out_unsafe_files(self) -> None:
+        """Take each picture that must not be opened out of the batch, marked
+        unprocessable: one whose file is not a regular file, and one that crashed
+        PixlStash twice.
 
         The preload, the batch and the tag plugins each open a picture by its
         path, and opening a named pipe to read waits for a writer: one pipe
@@ -230,6 +269,9 @@ class TagTask(BaseTask):
             file_path = ImageUtils.resolve_picture_path(
                 self._db.image_root, pic.file_path
             )
+            if file_path and self._db.crash_markers.is_held(pic.file_path):
+                self._mark_unprocessable(pic, file_path, reason=HELD_REASON, error=None)
+                continue
             try:
                 if file_path:
                     require_regular_file(file_path)
@@ -422,14 +464,7 @@ class TagTask(BaseTask):
         """
         file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
         try:
-            valid_faces = [
-                face
-                for face in faces
-                if face.bbox
-                and getattr(face, "face_index", 0) >= 0
-                # The crop is taken from frame 0; a later frame's box is not in it.
-                and getattr(face, "frame_index", 0) == 0
-            ]
+            largest_face = _largest_face(faces)
             img = preloaded_images.get(file_path)
             if img is None:
                 file_path, img, read_error = self._load_pic(pic)
@@ -440,15 +475,7 @@ class TagTask(BaseTask):
                 preloaded_images[file_path] = img
             self._db.unprocessable_images.read_succeeded(pic.id)
             w, h = img.size
-            if valid_faces:
-                largest_face = max(
-                    valid_faces,
-                    key=lambda face: max(
-                        0,
-                        (float(face.bbox[2]) - float(face.bbox[0]))
-                        * (float(face.bbox[3]) - float(face.bbox[1])),
-                    ),
-                )
+            if largest_face is not None:
                 # Sized by the face, not by `target`: a fixed window cut into
                 # the majority of faces (median long side 384px against the
                 # 320px window) and could miss the chin or an eye.
@@ -469,12 +496,9 @@ class TagTask(BaseTask):
                     # Short of `target` means the tagger resizes it up. True of
                     # a large face in a picture under 512 too: still magnified.
                     upscaled = face_scale and expanded[2] - expanded[0] < target
-                    return (
-                        f"{file_path}#face{largest_face.id}",
-                        img.crop(expanded),
-                        file_path,
-                        "upscaled_face" if upscaled else "face",
-                    )
+                    kind = "upscaled_face" if upscaled else "face"
+                    key = _crop_key(file_path, largest_face, kind)
+                    return key, img.crop(expanded), file_path, kind
             # No face detected, or one too small to judge: fall back to a centre
             # crop so whole-image quality defects (blockiness, blur, jpeg
             # artifacts) still get a high-resolution pass instead of relying only on the downscaled full-image
@@ -482,8 +506,9 @@ class TagTask(BaseTask):
             # square, so the crop is judged at its native resolution.
             centre_bbox = [w / 2.0, h / 2.0, w / 2.0, h / 2.0]
             expanded = expand_bbox_to_square(centre_bbox, w, h, target)
-            kind = "small_face" if valid_faces else "centre"
-            return f"{file_path}#centre", img.crop(expanded), file_path, kind
+            kind = "centre" if largest_face is None else "small_face"
+            key = _crop_key(file_path, largest_face, kind)
+            return key, img.crop(expanded), file_path, kind
         except Exception as exc:
             logger.warning(
                 "Could not build the quality crop for picture %s (%s): %s",
@@ -571,6 +596,72 @@ class TagTask(BaseTask):
             FACE_CROP_SCALE if workflow.whole_face_crop() else None,
         )
 
+    def _prepare_in_rust(
+        self, pic, file_path, faces, plugin, target, face_scale
+    ) -> tuple | None:
+        """The full-pass input and quality crop of *pic*, as `_load_pic`,
+        `full_pass_input` and `_build_quality_crop` make them, read and prepared
+        by libpixlstash without the GIL.
+
+        Args:
+            pic: The picture, a still.
+            file_path: Its resolved path.
+            faces: Its `Face` rows, unfiltered, or None for no crop.
+            plugin: The plugin that runs the full pass.
+            target: Side of the crop.
+            face_scale: As for `_build_quality_crop`.
+
+        Returns:
+            ``(full, built)``: *full* is None for a plugin that reads its files
+            itself, *built* is what `_build_quality_crop` returns. **None** when
+            libpixlstash refuses the picture or its face box, for Python to read.
+
+        Raises:
+            Exception: The file could not be read, or libpixlstash failed.
+        """
+        boxes = face = None
+        if faces is not None:
+            try:
+                face = _largest_face(faces)
+                boxes = [None if face is None else tuple(map(float, face.bbox))]
+                if face is not None and len(boxes[0]) != 4:
+                    return None
+            except Exception as exc:
+                logger.debug("TagTask: no usable face box in %s: %s", file_path, exc)
+                return None
+        prepare = (
+            libpixlstash.wd14_prepare_files
+            if plugin == "wd14"
+            else libpixlstash.pixlstash_tagger_prepare_files
+        )
+        full, crops, kinds, errors = prepare(
+            [file_path],
+            faces=boxes,
+            crop_size=target,
+            face_scale=face_scale,
+            workers=1,
+            cancel=self._preload_cancel,
+        )
+        if isinstance(errors.get(0), ValueError):
+            logger.debug("TagTask: libpixlstash refused %s: %s", file_path, errors[0])
+            return None
+        if errors:
+            raise errors[0]
+        kind = kinds[0]
+        if boxes is not None and kind is None:
+            return None
+        self._db.unprocessable_images.read_succeeded(pic.id)
+        built = None
+        if boxes is not None:
+            key = _crop_key(file_path, face, kind)
+            built = (key, PILImage.fromarray(crops[0]), file_path, kind)
+        if plugin == "wd14":
+            # WD14's input is BGR.
+            return PILImage.fromarray(np.ascontiguousarray(full[0][:, :, ::-1])), built
+        if plugin == "pixlstash_tagger":
+            return PILImage.fromarray(full[0]), built
+        return None, built
+
     def _preload_images(self, workflow: TaggingWorkflow | None = None) -> None:
         workflow = workflow or self._tagging_workflow
         preloaded = {}
@@ -593,10 +684,35 @@ class TagTask(BaseTask):
             faces_by_pic = None
 
         def _load_one(pic):
-            if self._preload_cancel.is_set():
+            file_path = ImageUtils.resolve_picture_path(
+                self._db.image_root, pic.file_path
+            )
+            if self._preload_cancel.is_set() or not file_path:
                 return pic, False, None, None, None
-            # The preload never marks: it is best-effort warming, and the batch
-            # path re-loads and decides. Marking here would also race the cancel.
+            with self._db.crash_markers.reading(
+                [pic.file_path], self._preload_cancel, self.type
+            ):
+                return _read_one(pic, file_path)
+
+        # The preload never marks: it is best-effort warming, and the batch path
+        # re-loads and decides. Marking here would also race the cancel.
+        def _read_one(pic, file_path):
+            if os.path.splitext(file_path)[1].lower() not in _FRAME_EXTS:
+                faces = None if faces_by_pic is None else faces_by_pic.get(pic.id, [])
+                try:
+                    prepared = self._prepare_in_rust(pic, file_path, faces, *key)
+                except Exception as exc:
+                    # The batch reports a file it cannot read either.
+                    expected = (OSError, MemoryError, libpixlstash.Cancelled)
+                    logger.log(
+                        logging.DEBUG if isinstance(exc, expected) else logging.ERROR,
+                        "TagTask: libpixlstash could not prepare %s: %s",
+                        file_path,
+                        exc,
+                    )
+                    return pic, False, file_path, None, None
+                if prepared is not None:
+                    return pic, True, file_path, *prepared
             file_path, img, _read_error = self._load_pic(pic)
             if img is None:
                 logger.debug(

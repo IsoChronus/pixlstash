@@ -1,21 +1,26 @@
 import errno
+import json
 import os
 import threading
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from PIL import Image as PILImage
 
 from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
+from pixlstash.database import _EngineRWLock
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.inference.model_lifecycle import ModelLifecycleManager
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.native import libpixlstash
 from pixlstash.tagger_plugins.pixlstash_tagger import (
     CENTRE_CROP_TAG_WHITELIST,
     FACE_QUALITY_CROP_TAGS,
@@ -26,6 +31,8 @@ from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tasks import missing_tag_finder
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils import crash_markers
+from pixlstash.utils.crash_markers import CrashMarkers
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from tests.utils import named_pipe
@@ -155,6 +162,7 @@ class _FakeDb:
         self.unprocessable_images = (
             registry if registry is not None else UnprocessableImageRegistry()
         )
+        self.crash_markers = CrashMarkers(image_root, _EngineRWLock())
 
 
 class _RecordingRegistry:
@@ -172,6 +180,7 @@ class _RecordingRegistry:
 def _task_for(db):
     task = TagTask.__new__(TagTask)
     task._db = db
+    task.type = "TagTask"
     return task
 
 
@@ -342,6 +351,7 @@ class _PredictionDb:
         self.image_root = image_root
         self._picture_ids = picture_ids
         self.unprocessable_images = UnprocessableImageRegistry()
+        self.crash_markers = CrashMarkers(image_root, _EngineRWLock())
         self.prediction_calls = []
         self.tag_payloads = []
         self.cleared_sentinels = []
@@ -370,6 +380,7 @@ def _prediction_task(db, workflow, pictures):
     """A TagTask wired to run one batch with no preload and no spillover."""
     task = TagTask.__new__(TagTask)
     task.id = "test-provenance"
+    task.type = "TagTask"
     task._db = db
     task._pictures = pictures
     task._tagging_workflow = workflow
@@ -382,7 +393,7 @@ def _prediction_task(db, workflow, pictures):
     task._preloaded_images = {}
     task._preloaded_crops = {}
     task._preload_key = None
-    task._preload_cancel = threading.Event()
+    task._preload_cancel = libpixlstash.Cancel()
     task._cancel_event = threading.Event()
     task.on_queued = lambda: None
     return task
@@ -832,6 +843,7 @@ def test_a_stopped_tag_task_leaves_the_rest_of_its_pictures_for_later(tmp_path):
         image_root = str(tmp_path)
         unprocessable_images = UnprocessableImageRegistry()
         tag_resets = TagResetRegistry()
+        crash_markers = CrashMarkers(str(tmp_path), _EngineRWLock())
 
         def run_task(self, fn, *args, priority=None):
             with Session(engine) as session:
@@ -1443,7 +1455,7 @@ def test_the_preload_keeps_only_what_the_taggers_read(tmp_path, plugin):
     task._pictures = [picture]
     task._tagging_workflow = workflow
     task._engine_override = None
-    task._preload_cancel = threading.Event()
+    task._preload_cancel = libpixlstash.Cancel()
     task._preload_lock = threading.Lock()
     task._preload_started_at = None
 
@@ -1545,13 +1557,15 @@ def test_a_face_found_after_the_preload_gets_a_crop_of_its_own(tmp_path):
 
 def test_a_picture_that_will_not_reduce_costs_only_its_own_preload(tmp_path, caplog):
     """A reduction that raises is logged, and that picture's full pass loads
-    it from disk; its crop and its neighbour's image are still preloaded."""
+    it from disk; its crop and its neighbour's image are still preloaded. The
+    pictures are TIFF files with Zstandard, which libpixlstash refuses."""
     from PIL import Image as PILImage
 
     pictures = []
     for index, colour in ((1, "red"), (2, "blue")):
-        PILImage.new("RGB", (800, 600), colour).save(tmp_path / f"{colour}.png")
-        pictures.append(Picture(id=index, file_path=str(tmp_path / f"{colour}.png")))
+        path = tmp_path / f"{colour}.tif"
+        PILImage.new("RGB", (800, 600), colour).save(path, compression="zstd")
+        pictures.append(Picture(id=index, file_path=str(path)))
 
     class _RefusesRed(TaggingWorkflow):
         def full_pass_input(self, image, engine_override=None):
@@ -1573,6 +1587,165 @@ def test_a_picture_that_will_not_reduce_costs_only_its_own_preload(tmp_path, cap
     assert list(task._preloaded_images) == [pictures[1].file_path]
     assert set(task._preloaded_crops) == {1, 2}
     assert "could not reduce" in caplog.text
+
+
+# --- The preload reads stills with libpixlstash ----------------------------
+
+
+def _preload_task(tmp_path, pictures, plugin="pixlstash_tagger", faces=None):
+    """A TagTask whose preload can run, for real *plugin* inputs."""
+
+    class _FacesDb(_PredictionDb):
+        def run_immediate_read_task(self, fn, *args, **kwargs):
+            return faces or {}
+
+    workflow = TaggingWorkflow(
+        engine=None,
+        use_wd14=plugin == "wd14",
+        use_pixlstash_tagger=plugin != "wd14",
+        tagger_settings={"active_tag_plugin": plugin},
+    )
+    return _prediction_task(_FacesDb(str(tmp_path), []), workflow, pictures)
+
+
+@pytest.mark.parametrize("plugin", ["pixlstash_tagger", "wd14"])
+def test_libpixlstash_and_python_prepare_the_same_pixels(monkeypatch, tmp_path, plugin):
+    """Wrong if a picture's tags depend on which of the two read it."""
+    rng = np.random.default_rng(5050)
+    noise = rng.integers(0, 256, (700, 900, 4), dtype=np.uint8)
+    rgba = PILImage.fromarray(noise)
+    rgb = rgba.convert("RGB")
+    rgba.save(tmp_path / "transparent.png")
+    rgb.save(tmp_path / "lossy.webp", quality=80)
+    rgb.convert("CMYK").save(tmp_path / "cmyk.jpg")
+    deep = rng.integers(0, 65536, (600, 800), dtype=np.uint16)
+    PILImage.fromarray(deep).save(tmp_path / "grey16.png")
+    exif = PILImage.Exif()
+    exif[0x0112] = 6
+    rgb.save(tmp_path / "turned.jpg", exif=exif)
+    rgb.resize((5, 3)).save(tmp_path / "tiny.png")
+    rgb.resize((3000, 20)).save(tmp_path / "wide.jpg")
+    pictures = [
+        Picture(id=index, file_path=path.name)
+        for index, path in enumerate(sorted(tmp_path.iterdir()), start=1)
+    ]
+    # The tiny and the wide one get a centre crop.
+    faces = {i: [_FakeFace(i, [100.5, 80, 420, 390.25])] for i in (1, 2, 3, 5, 6)}
+    task = _preload_task(tmp_path, pictures, plugin, faces)
+
+    def prepared():
+        task._preload_images()
+        pixels = {k: np.asarray(v) for k, v in task._preloaded_images.items()}
+        crops = {
+            pic_id: (key, np.asarray(crop), path, kind)
+            for pic_id, ((key, crop, path, kind), _) in task._preloaded_crops.items()
+        }
+        return pixels, crops
+
+    python_reads = []
+    load_pic = task._load_pic
+    task._load_pic = lambda pic: python_reads.append(pic.file_path) or load_pic(pic)
+    pixels, crops = prepared()
+    assert python_reads == []
+    monkeypatch.setattr(TagTask, "_prepare_in_rust", lambda *_args: None)
+    python_pixels, python_crops = prepared()
+
+    assert len(python_reads) == len(python_pixels) == len(python_crops) == 7
+    np.testing.assert_equal(pixels, python_pixels)
+    np.testing.assert_equal(crops, python_crops)
+
+
+def test_every_read_of_the_preload_is_under_a_crash_marker(monkeypatch, tmp_path):
+    """Wrong if a picture that crashes PixlStash leaves no trace, or if closing
+    PixlStash waits for the native reads."""
+    still = PILImage.new("RGB", (64, 48), "blue")
+    names = ["a.png", "b.tif", "c.gif"]
+    still.save(tmp_path / "a.png")
+    still.save(tmp_path / "b.tif", compression="zstd")
+    still.save(tmp_path / "c.gif")
+    pictures = [Picture(id=i, file_path=name) for i, name in enumerate(names, 1)]
+    task = _preload_task(tmp_path, pictures)
+    reads = []
+
+    def record(reader, path):
+        folder = tmp_path / crash_markers.CRASH_MARKER_DIR
+        marked = [json.loads(m.read_text())["suspects"] for m in folder.iterdir()]
+        name = os.path.basename(path)
+        [entry] = [suspects[name] for suspects in marked if name in suspects]
+        reads.append((name, reader, entry["reader"]))
+
+    real = libpixlstash.pixlstash_tagger_prepare_files
+
+    def prepare(paths, **kwargs):
+        record("libpixlstash", *paths)
+        assert kwargs["cancel"] is task._preload_cancel
+        return real(paths, **kwargs)
+
+    load_pic = task._load_pic
+    monkeypatch.setattr(libpixlstash, "pixlstash_tagger_prepare_files", prepare)
+    task._load_pic = lambda pic: record("Python", pic.file_path) or load_pic(pic)
+    with open(tmp_path / "crash.log", "wb") as log:
+        # Only the server starts a crash log, and no marker is kept without one.
+        monkeypatch.setattr(crash_markers, "_crash_log", log)
+        task._preload_images()
+
+    assert sorted(reads) == [
+        ("a.png", "libpixlstash", "TagTask"),
+        ("b.tif", "Python", "TagTask"),
+        ("b.tif", "libpixlstash", "TagTask"),
+        ("c.gif", "Python", "TagTask"),
+    ]
+    assert len(task._preloaded_images) == 3
+
+
+def test_a_picture_that_crashed_pixlstash_twice_is_not_tagged(monkeypatch, tmp_path):
+    """Wrong if the tag task reads a picture that ended PixlStash twice."""
+    pictures = [
+        Picture(id=index, file_path=_png(tmp_path, name).name)
+        for index, name in ((1, "held.png"), (2, "ok.png"))
+    ]
+    db = _PredictionDb(str(tmp_path), [2])
+    db.unprocessable_images = registry = _RecordingRegistry()
+    monkeypatch.setattr(db.crash_markers, "is_held", lambda name: name == "held.png")
+    workflow = _PluginWorkflow()
+    workflow.ensure_active_plugin_ready = lambda engine_override=None: None
+    task = TagTask(database=db, tagging_workflow=workflow, pictures=pictures)
+
+    task.on_queued()
+    task._run_task()
+
+    assert [u["pic_id"] for u in db.tag_payloads] == [2]
+    held = str(tmp_path / "held.png")
+    assert registry.marked == [(1, held, crash_markers.HELD_REASON)]
+
+
+@pytest.mark.parametrize(
+    "error, level",
+    [
+        (OSError(errno.EMFILE, "too many open files"), "DEBUG"),
+        (RuntimeError(), "ERROR"),
+    ],
+)
+def test_a_picture_libpixlstash_fails_on_is_left_to_the_batch(
+    monkeypatch, tmp_path, caplog, error, level
+):
+    """The batch reads it again and decides. Wrong if a fault in libpixlstash is
+    hidden by a second read in Python."""
+    picture = Picture(id=1, file_path=_png(tmp_path, "a.png").name)
+    task = _preload_task(tmp_path, [picture])
+    monkeypatch.setattr(
+        libpixlstash,
+        "pixlstash_tagger_prepare_files",
+        lambda paths, **_kwargs: ([None], [None], [None], {0: error}),
+    )
+    task._load_pic = lambda _pic: pytest.fail("read again in the preload")
+
+    with caplog.at_level("DEBUG"):
+        task._preload_images()
+
+    assert (task._preloaded_images, task._preloaded_crops) == ({}, {})
+    [record] = [r for r in caplog.records if "could not prepare" in r.message]
+    assert record.levelname == level
 
 
 # ---------------------------------------------------------------------------

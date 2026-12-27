@@ -39,6 +39,11 @@ logger = get_logger(__name__)
 # Below the library folder, in the one PixlStash already keeps for itself.
 CRASH_MARKER_DIR = os.path.join("tmp", "crash_markers")
 
+# Why a held picture is not read, for the log.
+HELD_REASON = (
+    "PixlStash crashed twice while reading it, the second time reading nothing else"
+)
+
 try:
     _heif_version = version("pillow-heif")
 except PackageNotFoundError:
@@ -96,8 +101,9 @@ class CrashMarkers:
         self._saved = self._folder / "suspects.json"
         self._reads = reads
         self._lock = threading.Lock()
-        # file_path -> {"file": signature, "held": bool}. Read at first use, so
-        # a command that opens the library but reads no picture changes nothing.
+        # file_path -> {"file": signature, "held": bool, "reader": task type}.
+        # Read at first use, so a command that opens the library but reads no
+        # picture changes nothing.
         self._suspects: dict[str, dict] | None = None
         self._failure_logged = False
 
@@ -111,15 +117,17 @@ class CrashMarkers:
         return self._entry(file_path) is not None
 
     @contextmanager
-    def reading(self, file_paths: list[str], cancel):
+    def reading(self, file_paths: list[str], cancel, reader: str):
         """Keep a marker for *file_paths* while the body reads them.
 
         A suspect must be the only one. The body clears it by ending, unless
-        *cancel*, the read's ``Cancel``, is set: it may not have been read.
+        *cancel*, the read's ``Cancel``, is set: it may not have been read. Only
+        the *reader* that crashed on it, a task type, can clear it, because the
+        tasks prepare a picture in different ways.
         """
         alone = len(file_paths) == 1 and self.is_suspect(file_paths[0])
         with self._reads.write() if alone else self._reads.read():
-            marker = self._write_marker(file_paths, alone)
+            marker = self._write_marker(file_paths, alone, reader)
             try:
                 yield
             finally:
@@ -128,8 +136,10 @@ class CrashMarkers:
                         marker.unlink(missing_ok=True)
                 if alone and not cancel.is_set():
                     with self._lock, self._failure_is_logged():
-                        self._suspects.pop(file_paths[0], None)
-                        write_json_atomic(str(self._saved), self._suspects)
+                        entry = self._suspects.get(file_paths[0])
+                        if entry is not None and entry["reader"] == reader:
+                            del self._suspects[file_paths[0]]
+                            write_json_atomic(str(self._saved), self._suspects)
 
     def _entry(self, file_path: str) -> dict | None:
         with self._lock:
@@ -162,7 +172,9 @@ class CrashMarkers:
                     exc,
                 )
 
-    def _write_marker(self, file_paths: list[str], alone: bool) -> Path | None:
+    def _write_marker(
+        self, file_paths: list[str], alone: bool, reader: str
+    ) -> Path | None:
         if _crash_log is None:
             return None
         path = self._folder / f"{uuid4().hex}.json"
@@ -175,7 +187,11 @@ class CrashMarkers:
                 "log_size": os.fstat(_crash_log.fileno()).st_size,
                 # What the files are after a crash.
                 "suspects": {
-                    name: {"file": self._signature(name), "held": alone}
+                    name: {
+                        "file": self._signature(name),
+                        "held": alone,
+                        "reader": reader,
+                    }
                     for name in file_paths
                 },
             }
@@ -192,7 +208,7 @@ class CrashMarkers:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 files = data if path == self._saved else data["suspects"]
                 files = {
-                    name: {"file": entry["file"], "held": entry["held"]}
+                    name: {key: entry[key] for key in ("file", "held", "reader")}
                     for name, entry in files.items()
                 }
                 if path == self._saved:
