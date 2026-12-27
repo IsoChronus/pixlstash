@@ -1,6 +1,6 @@
 """``TaskRunner.submit_and_wait``: a request that gives up leaves nothing behind.
 A stop waits for its stuck workers once, not once each. The clean-up after a
-GPU task runs no full garbage collection.
+GPU task runs no full garbage collection, and a failed task leaves nothing for one.
 
 No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import pytest
@@ -132,3 +133,37 @@ def test_the_clean_up_after_a_gpu_task_runs_no_full_collection(monkeypatch):
 
     assert after_task, "no collection ran after the GPU task"
     assert max(after_task) < 2, f"a full collection ran: {after_task}"
+
+
+def test_a_failed_tasks_pictures_are_freed_without_a_full_collection(caplog):
+    """No full collection runs after a batch, so nothing may wait for one."""
+
+    class _Pictures:
+        """Stands in for the images a batch loads."""
+
+    class _FailingTask(_GpuTask):
+        def _run_task(self):
+            pictures = _Pictures()
+            self.pictures = weakref.ref(pictures)
+            raise RuntimeError("the model failed")
+
+    # The test run keeps every log record, and the warning about a failed task
+    # carries the error.
+    caplog.set_level(logging.CRITICAL, logger="pixlstash.task_runner")
+    runner = TaskRunner(name="test-runner")
+    settled = []
+    runner.add_task_complete_callback(lambda task, error: settled.append(str(error)))
+    task = _FailingTask()
+    gc.disable()
+    try:
+        runner.start()
+        runner.submit(task)
+        assert task._done_event.wait(timeout=30), "the task never settled"
+        runner.stop()
+        still_held = task.pictures() is not None
+    finally:
+        gc.enable()
+        runner.stop()
+
+    assert settled == ["the model failed"]
+    assert not still_held, "the failed batch's pictures stayed in memory"
