@@ -1471,6 +1471,11 @@ def _cut_out(size=(64, 48)) -> PILImage.Image:
     return img
 
 
+def _save_cmyk(path) -> None:
+    """A picture whose colours libpixlstash cannot give, so Pillow reads it."""
+    PILImage.new("CMYK", (64, 48), (0, 200, 100, 0)).save(path)
+
+
 def test_a_picture_is_embedded_in_the_colours_it_shows(tmp_path):
     """Wrong if 16-bit grey is embedded as almost white, a cut-out on its side
     or with the colour it hides, or CMYK without its profile; if the stage that
@@ -1513,13 +1518,13 @@ def test_a_picture_is_embedded_in_the_colours_it_shows(tmp_path):
 @pytest.mark.parametrize(
     "mode, name, more, expected",
     [
-        ("I;16", "a.png", {}, True),
-        ("I;16B", "a.tif", {}, True),
+        ("I;16", "a.png", {}, False),
+        ("I;16B", "a.tif", {}, False),
         ("CMYK", "a.jpg", {}, True),
-        ("RGBA", "a.png", {}, True),
-        ("LA", "a.png", {}, True),
-        ("P", "a.png", {"transparency": 0}, True),
-        ("RGB", "a.png", {"transparency": (0, 0, 0)}, True),
+        ("RGBA", "a.png", {}, False),
+        ("LA", "a.png", {}, False),
+        ("P", "a.png", {"transparency": 0}, False),
+        ("RGB", "a.png", {"transparency": (0, 0, 0)}, False),
         ("L", "a.png", {}, False),
         ("P", "a.png", {}, False),
         ("RGB", "a.png", {}, False),
@@ -1545,19 +1550,40 @@ def test_the_header_says_which_pictures_need_opaque_rgb(
 def test_a_header_that_is_damaged_goes_to_the_crate_and_an_unread_one_does_not(
     monkeypatch, tmp_path
 ):
-    """Wrong if a read error that has cleared when the crate opens the file
-    gives a cut-out the embedding of its hidden colour, without an error."""
-    path = tmp_path / "a.png"
+    """Wrong if a read error that has cleared when the crate opens the file gets
+    a good CMYK picture held as undecodable."""
+    path = tmp_path / "a.jpg"
     path.write_bytes(b"not a picture")
     assert needs_opaque_rgb(str(path)) is False
 
-    _cut_out().save(path)
+    _save_cmyk(path)
 
     def refuse(*args, **kwargs):
         raise OSError(errno.EIO, "example: the network drive did not answer")
 
     monkeypatch.setattr(colour_check.Image, "open", refuse)
     assert needs_opaque_rgb(str(path)) is True
+
+
+def test_a_picture_libpixlstash_refuses_is_held_and_not_read_with_pillow(
+    monkeypatch, tmp_path
+):
+    """Wrong if it is read a second time: a small file can claim gigabytes of
+    pixels, and Pillow works on those for many seconds."""
+    _cut_out().save(tmp_path / "a.tif", compression="zstd")
+    _cut_out().save(tmp_path / "b.png")
+    _save_cmyk(tmp_path / "c.jpg")
+    read = []
+
+    def record(img, **kwargs):
+        read.append(os.path.basename(kwargs["source"]))
+        return opaque_rgb(img, **kwargs)
+
+    monkeypatch.setattr(embedding_task_module, "opaque_rgb", record)
+    with Vault(image_root=str(tmp_path)) as vault:
+        entries = _preload(vault, ["a.tif", "b.png", "c.jpg"])
+    assert [entry[2] is not None for entry in entries] == [False, True, True]
+    assert read == ["c.jpg"]
 
 
 def test_opaque_rgb_scales_16_bit_grey_and_lays_transparency_on_white():
@@ -1572,15 +1598,15 @@ def test_opaque_rgb_scales_16_bit_grey_and_lays_transparency_on_white():
     assert shown[0].tolist() == [[v] * 3 for v in (127, 216, 255)]
 
 
-def test_a_picture_read_for_its_colours_is_under_a_crash_marker_and_can_be_cancelled(
+def test_a_picture_read_with_pillow_is_under_a_crash_marker_and_can_be_cancelled(
     monkeypatch, tmp_path, markers_kept
 ):
     """Wrong if a crash in this read leaves no trace, if a suspect is read while
     others are, or if a cancelled batch reads on."""
-    names = ["a.png", "b.png", "c.png"]
+    names = ["a.jpg", "b.jpg", "c.jpg"]
     for name in names:
-        _cut_out().save(tmp_path / name)
-    _crash_while_reading(tmp_path, "c.png")
+        _save_cmyk(tmp_path / name)
+    _crash_while_reading(tmp_path, "c.jpg")
     marked = []
 
     def record(img, **kwargs):
@@ -1598,15 +1624,15 @@ def test_a_picture_read_for_its_colours_is_under_a_crash_marker_and_can_be_cance
             )
             task._preload_images_task()
 
-    batch = [{"a.png": False, "b.png": False}]
-    assert marked == [batch, batch, batch, [{"c.png": True}]]
+    batch = [{"a.jpg": False, "b.jpg": False}]
+    assert marked == [batch, batch, batch, [{"c.jpg": True}]]
     assert [entry[1] for entry in task._preloaded_images] == names
 
 
-def test_a_failed_read_for_the_colours_is_judged_by_its_error(monkeypatch, tmp_path):
-    """Wrong if a cut-out the machine cannot read just now is held, if a good
+def test_a_failed_read_with_pillow_is_judged_by_its_error(monkeypatch, tmp_path):
+    """Wrong if a picture the machine cannot read just now is held, if a good
     read does not start the count again, or if a damaged one is not held."""
-    _cut_out().save(tmp_path / "a.png")
+    _save_cmyk(tmp_path / "a.jpg")
     busy = [OSError(errno.EBUSY, "Device or resource busy")]
     busy *= UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT - 1
 
@@ -1619,7 +1645,7 @@ def test_a_failed_read_for_the_colours_is_judged_by_its_error(monkeypatch, tmp_p
     found = []
     with Vault(image_root=str(tmp_path)) as vault:
         for failure in [*busy, None, *busy, ValueError("example: damaged")]:
-            entries = _preload(vault, ["a.png"])
+            entries = _preload(vault, ["a.jpg"])
             found.append([entry[2] is not None for entry in entries])
     retried = [[] for _ in busy]
     assert found == [*retried, [True], *retried, [False]]

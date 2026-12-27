@@ -190,7 +190,7 @@ class ImageEmbeddingTask(BaseTask):
         the GPU worker instead, that CPU work was 4 s of a 4.2 s batch of 128;
         the forward pass is a tenth of a second. Videos and animated GIFs are
         read frame by frame here, and their frames prepared the same way. So is
-        a picture whose colours libpixlstash would get wrong.
+        a CMYK picture, because libpixlstash cannot give its colours.
 
         A picture that was being read when PixlStash crashed is read alone.
         """
@@ -261,6 +261,7 @@ class ImageEmbeddingTask(BaseTask):
             [paths[index] for index in plain],
             workers=min(self._PRELOAD_WORKERS, len(pictures)),
             cancel=self._preload_cancel,
+            viewer_colours=True,
         )
         with ThreadPoolExecutor(max_workers=self._PRELOAD_WORKERS) as pool:
             entries = pool.map(lambda i: self._preload_shown(*pictures[i]), shown)

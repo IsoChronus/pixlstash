@@ -3,9 +3,8 @@
 Status: **step 3 started.** Torch is gone from the backend (step 1). The crate
 lives in its own repository, github.com/pikselkroken/libpixlstash, and
 PixlStash installs it from PyPI. It decodes pictures and runs CLIP and WD14 from a file to a
-vector or tags (steps 2 and 3). The backend does not call it yet. The next
-step is step A0 of "The background task system in Rust": measure where the
-GIL goes, then let today's tasks call the crate for whole batches.
+vector or tags (steps 2 and 3). The image embedding task calls it for whole
+batches (step A of "The background task system in Rust").
 "Progress" is at the end.
 
 ## Goal
@@ -203,12 +202,11 @@ object, so that move stays open.
    the first file to the last result. Rust functions take file paths, not
    pixels: pixels from Python are copied in while the GIL is held. Plugins
    are the exception, and they take the GIL only for their own call.
-   The image embedding task has one more: a still that is 16-bit grey, CMYK
-   or transparent is turned to RGB in Python (`opaque_rgb`), because the
-   crate would give other colours than the picture shows. The file's header
-   decides this before the crate sees the picture, so it is no second try
-   after a refusal (rule 6). The exception ends when the crate does these
-   steps itself.
+   The image embedding task has one more: a CMYK still is turned to RGB in
+   Python (`opaque_rgb`), because its colours need its colour profile and the
+   crate applies none. The file's header decides this before the crate sees
+   the picture, so it is no second try after a refusal (rule 6). The
+   exception ends when the crate does this step itself.
 6. **No fallback.** The native module is required (see "Shipping"). A
    picture Rust refuses is not handed to Pillow: it is judged by its error,
    as a picture Pillow refused was (step A, "Errors"). A fallback would keep
@@ -271,9 +269,11 @@ the task makes from it.
 **The functions.** Each returns its arrays, per-picture results and a map
 of the pictures that failed, with an exception for each.
 
-- `clip_prepare_files(paths, workers, cancel)`, for the image embedding
-  task: the CLIP input and the dHash, from one decode, not turned upright
-  (the task does not turn it). The dHash is Pillow's `convert("L")` and a
+- `clip_prepare_files(paths, workers, cancel, viewer_colours)`, for the
+  image embedding task: the CLIP input and the dHash, from one decode, turned
+  upright by its EXIF orientation. With `viewer_colours` they are made from
+  the colours the picture shows: transparency on white, and 16-bit grey
+  scaled to 8 bits. The dHash is Pillow's `convert("L")` and a
   LANCZOS resize to 9 by 8 of the full frame. The crate has Pillow's
   resize already. It needs `convert("L")` and a parity test on the 16 hex
   digits.
@@ -689,7 +689,7 @@ repository:
   - The other models, and video frames for the tagger.
   - The tagger's and WD14's prepare functions in the tag task.
 
-libpixlstash 0.1.0 is on PyPI and crates.io, with wheels for Linux x86-64 and
+libpixlstash 0.2.0 is on PyPI and crates.io, with wheels for Linux x86-64 and
 aarch64, Apple Silicon macOS and Windows x64. PixlStash depends on it in
 `pyproject.toml`, so Docker, the desktop runtime and CI install the wheel
 like any other package.
