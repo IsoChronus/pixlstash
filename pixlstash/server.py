@@ -32,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from pillow_heif import register_heif_opener
-from starlette.datastructures import URL, Headers
+from starlette.datastructures import URL
 from starlette.types import Scope
 
 
@@ -232,24 +232,24 @@ from pixlstash.services.edit_copies import (
 )
 
 
-def _browser_is_on_this_computer(scope: Scope) -> bool:
-    """Return True when the request comes from the server's own computer.
+@lru_cache(maxsize=64)
+def _browser_is_on_this_computer(host: bytes, client: str, server: str) -> bool:
+    """Return True when a request comes from the server's own computer.
 
-    The address in the request says so also for Docker, where the connection
-    comes from Docker's network. The computer's own network address or name has
-    the same address at both ends of the connection. A loopback connection
-    under another name is a proxy, and its browser can be anywhere.
+    ``host`` is the address in the request. It says so also for Docker, where
+    the connection comes from Docker's network. The computer's own network
+    address or name has the same address at both ends of the connection. A
+    loopback connection under another name is a proxy, and its browser can be
+    anywhere.
 
     Only good for choosing between two equal answers: a client can send any
-    ``Host``.
+    ``Host``. Remembered, because the app asks it for each of its files.
     """
-    host = URL(scope=scope).hostname or ""
-    if host == "localhost" or is_loopback_ip(host):
+    request = {"path": "/", "headers": [(b"host", host)], "server": (server, 80)}
+    name = URL(scope=request).hostname or ""
+    if name == "localhost" or is_loopback_ip(name):
         return True
-    client, server = scope.get("client"), scope.get("server")
-    return bool(
-        client and server and client[0] == server[0] and not is_loopback_ip(client[0])
-    )
+    return client == server and not is_loopback_ip(client)
 
 
 class BuildAssets(StaticFiles):
@@ -277,18 +277,25 @@ class BuildAssets(StaticFiles):
         scope: Scope,
         status_code: int = 200,
     ) -> Response:
+        # The plain header list: a Headers object costs more than the rest here.
+        headers = dict(scope["headers"])
+        client, server = scope.get("client"), scope.get("server")
         compressed = f"{full_path}.gz"
         use_compressed = (
-            "gzip" in Headers(scope=scope).get("accept-encoding", "")
-            and not _browser_is_on_this_computer(scope)
+            b"gzip" in headers.get(b"accept-encoding", b"")
+            and not _browser_is_on_this_computer(
+                headers.get(b"host", b""),
+                client[0] if client else "",
+                server[0] if server else "",
+            )
             and os.path.isfile(compressed)
         )
         if use_compressed:
             full_path, stat_result = compressed, os.stat(compressed)
         response = super().file_response(full_path, stat_result, scope, status_code)
         if use_compressed and isinstance(response, FileResponse):  # not a 304
-            response.headers["Content-Encoding"] = "gzip"
-        response.headers.add_vary_header("Accept-Encoding")
+            response.raw_headers.append((b"content-encoding", b"gzip"))
+        response.raw_headers.append((b"vary", b"Accept-Encoding"))
         return response
 
 
