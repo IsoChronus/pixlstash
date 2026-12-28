@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -352,7 +352,7 @@
+                 )
+                 break
+             if self._unsaved and (
+-                (not changed and len(self._unsaved) >= _FIRST_BATCH)
++                len(self._unsaved) >= _FIRST_BATCH
+                 or time.monotonic() - saved_at >= _SAVE_EVERY_S
+             ):
+                 changed += self._save_batch(

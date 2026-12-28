@@ -1,0 +1,16 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -744,12 +744,7 @@
+                             exc,
+                         )
+ 
+-            if self._vault is not None and imported_ids:
+-                self._saved_ids += imported_ids
+-                self._vault.notify(
+-                    EventType.PICTURE_IMPORTED,
+-                    {"ids": imported_ids, MORE_TO_COME: True},
+-                )
++            self._saved_ids += imported_ids
+ 
+         stack_assignments.clear()
+         delete_paths.clear()

@@ -1,0 +1,14 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -584,7 +584,10 @@
+ 
+         import_dedup_service.save_full_shas(self._db, learned)
+ 
+-        changed += self._save_batch(caption_plan, stack_assignments, delete_paths)
++        if not self._stop_event.is_set():
++            changed += self._save_batch(
++                caption_plan, stack_assignments, delete_paths
++            )
+ 
+         if self._last_checked_updates:
+ 

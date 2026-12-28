@@ -1,0 +1,12 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -244,9 +244,6 @@
+             unsaved, self._unsaved = self._unsaved, []
+             self._remove_unsaved_copies(unsaved)
+             raise
+-        finally:
+-            if self._vault is not None and self._saved_ids:
+-                self._vault.notify(EventType.CHANGED_PICTURES, self._saved_ids)
+ 
+     def _remove_unsaved_copies(self, unsaved: list[Picture]) -> None:
+         """Remove the library files and thumbnails of *unsaved*, pictures not saved.

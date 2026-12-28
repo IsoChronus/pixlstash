@@ -1,0 +1,23 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -237,16 +237,16 @@
+ 
+     def _run_task(self):
+         try:
+-            return self._import_candidates()
++            result = self._import_candidates()
+         except BaseException:
+             # The finder offers the batch again, and each retry would write
+             # another copy, which the library scan then indexes as a picture.
+             unsaved, self._unsaved = self._unsaved, []
+             self._remove_unsaved_copies(unsaved)
+             raise
+-        finally:
+-            if self._vault is not None and self._saved_ids:
+-                self._vault.notify(EventType.CHANGED_PICTURES, self._saved_ids)
++        if self._vault is not None and self._saved_ids:
++            self._vault.notify(EventType.CHANGED_PICTURES, self._saved_ids)
++        return result
+ 
+     def _remove_unsaved_copies(self, unsaved: list[Picture]) -> None:
+         """Remove the library files and thumbnails of *unsaved*, pictures not saved.

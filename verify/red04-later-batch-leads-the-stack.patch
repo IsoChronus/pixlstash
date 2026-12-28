@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -701,7 +701,7 @@
+                                 pic_id for pic_id in leaders if pic_id in members
+                             ]
+                         self._stack_leaders[stack_id] = leaders + picture_ids
+-                        place_at_stack_front(session, stack_id, leaders + picture_ids)
++                        place_at_stack_front(session, stack_id, picture_ids)
+                     session.commit()
+ 
+                 self._db.run_task(

@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/service/smart_set_refresher.py
++++ b/pixlstash/utils/service/smart_set_refresher.py
+@@ -259,7 +259,7 @@
+         if event_type not in REFRESH_EVENTS:
+             return
+         if isinstance(data, dict) and (
+-            data.get("source") == SMART_SET_SOURCE or data.get(MORE_TO_COME)
++            data.get("source") == SMART_SET_SOURCE
+         ):
+             return
+         with self._lock:

@@ -1,0 +1,9 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -751,6 +751,5 @@
+                     {"ids": imported_ids, MORE_TO_COME: True},
+                 )
+ 
+-        stack_assignments.clear()
+         delete_paths.clear()
+         return changed

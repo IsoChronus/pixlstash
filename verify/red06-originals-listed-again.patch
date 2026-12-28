@@ -1,0 +1,8 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -752,5 +752,4 @@
+                 )
+ 
+         stack_assignments.clear()
+-        delete_paths.clear()
+         return changed

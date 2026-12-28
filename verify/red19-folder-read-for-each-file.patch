@@ -1,0 +1,20 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -502,8 +502,6 @@
+                     ) or datetime.fromtimestamp(
+                         os.fstat(source.fileno()).st_mtime, tz=timezone.utc
+                     )
+-                    if not placements:
+-                        placements.append(resolve_placement(self._db))
+                     pic = unlisted = ImageUtils.create_picture_from_bytes(
+                         image_root_path=self._db.image_root,
+                         image_bytes=image_bytes,
+@@ -515,7 +513,7 @@
+                         # the unfiled folder in a laid-out library and nothing at
+                         # all in one without a layout. The picture leaves the moment
+                         # something files it.
+-                        subfolder=placements[0],
++                        subfolder=resolve_placement(self._db),
+                     )
+                     pic.imported_at = datetime.now(timezone.utc)
+                     import_source_folder = candidate.get("import_source_folder")

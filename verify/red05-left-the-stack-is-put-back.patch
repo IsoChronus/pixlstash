@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -698,7 +698,7 @@
+                                 ).all()
+                             )
+                             leaders = [
+-                                pic_id for pic_id in leaders if pic_id in members
++                                pic_id for pic_id in leaders
+                             ]
+                         self._stack_leaders[stack_id] = leaders + picture_ids
+                         place_at_stack_front(session, stack_id, leaders + picture_ids)

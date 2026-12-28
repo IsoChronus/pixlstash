@@ -1,0 +1,15 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -355,11 +355,11 @@
+                 (not changed and len(self._unsaved) >= _FIRST_BATCH)
+                 or time.monotonic() - saved_at >= _SAVE_EVERY_S
+             ):
++                saved_at = time.monotonic()
+                 changed += self._save_batch(
+                     caption_plan, stack_assignments, delete_paths
+                 )
+                 placements.clear()
+-                saved_at = time.monotonic()
+             file_path = candidate.get("file_path")
+             if not file_path:
+                 continue

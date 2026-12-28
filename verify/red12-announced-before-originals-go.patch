@@ -1,0 +1,30 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -718,6 +718,13 @@
+ 
+             logger.info("Added %d new pictures from watch folders.", len(imported_ids))
+ 
++            if self._vault is not None and imported_ids:
++                self._saved_ids += imported_ids
++                self._vault.notify(
++                    EventType.PICTURE_IMPORTED,
++                    {"ids": imported_ids, MORE_TO_COME: True},
++                )
++
+             if delete_paths:
+                 for file_path, folder, imported, copy in delete_paths:
+                     # The batch's files are removed once all of it is in, and
+@@ -744,13 +751,6 @@
+                             exc,
+                         )
+ 
+-            if self._vault is not None and imported_ids:
+-                self._saved_ids += imported_ids
+-                self._vault.notify(
+-                    EventType.PICTURE_IMPORTED,
+-                    {"ids": imported_ids, MORE_TO_COME: True},
+-                )
+-
+         stack_assignments.clear()
+         delete_paths.clear()
+         return changed

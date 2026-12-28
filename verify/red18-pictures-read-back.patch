@@ -1,0 +1,14 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -657,9 +657,9 @@
+                             sidecar_tags,
+                             keep_pending=plan.tagger_adds_to_captions,
+                         )
+-                # The ids are read after the commit, without a query for each.
+-                session.expire_on_commit = False
+                 session.commit()
++                for pic in fresh:
++                    session.refresh(pic)
+                 # Saved: a failure from here on must not remove their files.
+                 self._unsaved = []
+                 return pictures

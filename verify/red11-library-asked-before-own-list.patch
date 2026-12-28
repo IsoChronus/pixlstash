@@ -1,0 +1,55 @@
+--- a/pixlstash/tasks/watch_folder_import_task.py
++++ b/pixlstash/tasks/watch_folder_import_task.py
+@@ -436,32 +436,32 @@
+                     self._processed_count += 1
+                     continue
+ 
++                candidates = self._db.run_task(
++                    import_dedup_service.load_match_candidates_in_session,
++                    [(pixel_sha, size_bytes)],
++                )
++                existing = import_dedup_service.confirmed_match(
++                    candidates,
++                    (pixel_sha, size_bytes, full_sha),
++                    self._db.image_root,
++                    learned,
++                )
++                if existing is not None:
++                    logger.info(
++                        "Not importing watched file %s: the library already has it "
++                        "as picture %s",
++                        file_path,
++                        existing.id,
++                    )
++                    self._processed_count += 1
++                    continue
++
+                 if full_sha in pass_full_shas:
+                     logger.info(
+                         "Not importing watched file %s: it is a copy of %s, "
+                         "imported in the same pass",
+                         file_path,
+                         pass_full_shas[full_sha],
+-                    )
+-                    self._processed_count += 1
+-                    continue
+-
+-                candidates = self._db.run_task(
+-                    import_dedup_service.load_match_candidates_in_session,
+-                    [(pixel_sha, size_bytes)],
+-                )
+-                existing = import_dedup_service.confirmed_match(
+-                    candidates,
+-                    (pixel_sha, size_bytes, full_sha),
+-                    self._db.image_root,
+-                    learned,
+-                )
+-                if existing is not None:
+-                    logger.info(
+-                        "Not importing watched file %s: the library already has it "
+-                        "as picture %s",
+-                        file_path,
+-                        existing.id,
+                     )
+                     self._processed_count += 1
+                     continue
