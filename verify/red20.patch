@@ -1,0 +1,11 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -3468,8 +3468,6 @@
+             ),
+             TaskType.TAGGER: (
+                 Picture.id.in_(pending_tag_picture_ids()),
+-                not_locked,
+-                *taggable_picture_clauses(),
+             ),
+             TaskType.TAG_PREDICTION_BACKFILL: (
+                 MissingTagPredictionFinder.candidate_filter()
