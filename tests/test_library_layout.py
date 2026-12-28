@@ -12,6 +12,7 @@ import unicodedata
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.db_models import (
@@ -2827,6 +2828,100 @@ def test_one_undo_puts_every_migrated_file_back(library):
     assert session.get(Picture, second).file_path == "sub/0002.png"
     assert os.path.isfile(os.path.join(root, "0001.png"))
     assert os.path.isfile(os.path.join(root, "sub", "0002.png"))
+
+
+def _undo_a_viewed_migration(library, ids, beside=()):
+    """Move the pictures *ids* onto the layout, cache a turned copy, and undo.
+
+    *ids* are picture ids by the path each one has now. *beside* are paths where
+    another file turns up after the move. Returns where the move put each
+    picture, by the same paths, and how many statements of the undo compared
+    the path of every picture in the library.
+    """
+    session, root = library["session"], library["root"]
+    plan, _skipped, _examined, _last = migration.plan_migration(session, root)
+    targets = [move.picture_id for move in plan]
+    before = capture_state_in_session(session, targets)
+    migration.apply_moves(session, plan, image_root=root)
+    after = capture_state_in_session(session, targets)
+    operation = record_operation_in_session(
+        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
+    )
+    session.commit()
+    moved = {path: session.get(Picture, pid).file_path for path, pid in ids.items()}
+    for path in moved.values():
+        cached = ImageUtils.render_cache_path(root, path, ORIENTED_CACHE_SUFFIX)
+        with open(cached, "wb") as handle:
+            handle.write(b"a render")
+    for path in beside:
+        with open(os.path.join(root, path), "wb") as handle:
+            handle.write(b"somebody else's file")
+
+    scans = []
+
+    def count(conn, cursor, statement, parameters, context, executemany):
+        if "lower(picture.file_path)" in statement:
+            scans.append(statement)
+
+    event.listen(session.get_bind(), "before_cursor_execute", count)
+    try:
+        undo_in_session(session, operation.id, image_root=root)
+    finally:
+        event.remove(session.get_bind(), "before_cursor_execute", count)
+    return moved, len(scans)
+
+
+def test_an_undo_asks_once_for_all_the_renders_it_drops(library):
+    session, root = library["session"], library["root"]
+    _settled(library)
+    scans = {}
+    for count in (20, 200):
+        paths = [f"flat/{count}-{n:03}.png" for n in range(count)]
+        ids = {path: _plant(library, path) for path in paths}
+        moved, scans[count] = _undo_a_viewed_migration(library, ids)
+        for path, picture_id in ids.items():
+            assert session.get(Picture, picture_id).file_path == path
+            assert os.path.isfile(os.path.join(root, path))
+            assert not os.path.exists(os.path.join(root, moved[path]))
+            assert ImageUtils.cached_renders(root, moved[path]) == []
+    assert scans == {20: 1, 200: 1}
+
+
+def test_an_undo_keeps_the_render_of_a_picture_it_could_not_move_back(library):
+    session, root = library["session"], library["root"]
+    _settled(library)
+    ids = {path: _plant(library, path) for path in ("a/0001.png", "b/0002.png")}
+    moved, _scans = _undo_a_viewed_migration(library, ids, beside=["b/0002.png"])
+
+    assert session.get(Picture, ids["a/0001.png"]).file_path == "a/0001.png"
+    assert ImageUtils.cached_renders(root, moved["a/0001.png"]) == []
+    # Its old name is taken, so it stays where the move put it.
+    assert session.get(Picture, ids["b/0002.png"]).file_path == moved["b/0002.png"]
+    assert len(ImageUtils.cached_renders(root, moved["b/0002.png"])) == 1
+
+
+def test_an_undo_moves_a_picture_back_to_a_name_that_is_now_a_render(library):
+    """The move put ``0001.png`` into the folder that a picture named like its
+    render left, and the render was cached there before the undo of both."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    named = f"2024 Shoots/Mira/0001{ORIENTED_CACHE_SUFFIX}.png"
+    ids = {path: _plant(library, path) for path in ("flat/0001.png", named)}
+    aled = Character(name="Aled")
+    session.add(aled)
+    session.commit()
+    face = session.exec(select(Face).where(Face.picture_id == ids[named])).one()
+    face.character_id = aled.id
+    session.add(face)
+    session.commit()
+
+    moved, _scans = _undo_a_viewed_migration(library, ids)
+
+    assert moved["flat/0001.png"] == "2024 Shoots/Mira/0001.png"
+    for path, picture_id in ids.items():
+        assert session.get(Picture, picture_id).file_path == path
+        with open(os.path.join(root, path), "rb") as handle:
+            assert handle.read() == path.encode()
 
 
 def test_a_migration_batch_id_is_one_this_route_would_accept_back():

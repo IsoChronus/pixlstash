@@ -86,6 +86,7 @@ from pixlstash.db_models.operation import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
+    drop_left_renders,
     restore_location,
     rollback_applied_moves,
 )
@@ -3122,6 +3123,8 @@ def _restore(
     delete_emptied_stacks(session, vacated_stack_ids)
     if restacked:
         restacked.update(_settle_restored_stacks(session, restacked, vacated_stack_ids))
+    if applied:
+        drop_left_renders(session, image_root, applied)
     lifecycle = {
         "scrapheaped": sorted(scrapheaped),
         "restored": sorted(restored),

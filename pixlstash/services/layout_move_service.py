@@ -65,6 +65,7 @@ from pixlstash.utils.path_utils import (
     resolve_path_within,
 )
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
+from pixlstash.utils.media_files import is_cached_render
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
     Facet,
@@ -929,6 +930,20 @@ def pictures_at_renders(
         ):
             pictures.add(stored.casefold())
     return pictures
+
+
+def drop_left_renders(
+    session: Session, image_root: Optional[str], moves: Iterable[PlannedMove]
+) -> None:
+    """Delete the renders cached beside the paths that *moves* left."""
+    left = [move.old_stored_path or move.source_path for move in moves]
+    pictures = pictures_at_renders(
+        session, image_root, left, [move.stored_path for move in moves]
+    )
+    for path in left:
+        ImageUtils.remove_renders(
+            image_root, path, keep=lambda stored: stored.casefold() in pictures
+        )
 
 
 def describe_drift(
@@ -1860,7 +1875,9 @@ def restore_location(
             can put it back with :func:`rollback_applied_moves` when anything
             later in its transaction raises. An undo renames the file before the
             transaction commits, and a row left naming a path with no file at it
-            is what ``MissingFilePurgeTask`` deletes a picture over.
+            is what ``MissingFilePurgeTask`` deletes a picture over. The renders
+            cached beside the paths these moves left stay on disk until the
+            caller hands the list to :func:`drop_left_renders`, once for all.
 
     Returns:
         Whether the file was actually moved.
@@ -1945,20 +1962,17 @@ def restore_location(
         old_stored_path=picture.file_path,
         sidecars=_sidecar_plan(picture, source, destination, root),
     )
+    if applied and is_cached_render(destination) and os.path.exists(destination):
+        # The name may be held by a render of a picture that has just moved.
+        drop_left_renders(session, image_root, applied)
     carried = _move_one_file(move)
     if carried is None:
         return False
     if applied is not None:
         applied.append(move)
     picture.file_path = move.stored_path
-    pictures = pictures_at_renders(
-        session, image_root, [move.old_stored_path or source], [move.stored_path]
-    )
     if not _carry_thumbnail(
-        image_root,
-        move.old_stored_path or source,
-        move.stored_path,
-        lambda stored: stored.casefold() in pictures,
+        image_root, move.old_stored_path or source, move.stored_path
     ):
         picture.thumbnail_width = None
         picture.thumbnail_height = None
