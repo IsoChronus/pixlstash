@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -987,7 +987,7 @@
+         looked for and was not there are not evidence that its digest names what
+         is on disk now.
+         """
+-        where = "mf.state = ? AND mf.seen_at IS NOT NULL"
++        where = "mf.state = ?"
+         if relpath is None:
+             return self._read_known(folder_id, where, STATE_UNREACHABLE)
+         return self._read_known(

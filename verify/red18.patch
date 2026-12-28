@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -999,7 +999,7 @@
+     ) -> dict[str, _KnownFile]:
+         # The columns after relpath are _KnownFile's fields in their order.
+         rows = self._hub.fetchall(
+-            "SELECT mf.relpath, mf.model_id, m.file_kind, m.file_size, mf.file_mtime, "
++            "SELECT mf.relpath, mf.model_id, m.file_kind, mf.file_mtime, m.file_size, "
+             "(m.weights_id IS NOT NULL AND m.base_model_source IS NOT NULL) "
+             "AS has_header_facts "
+             "FROM model_file mf JOIN model m ON m.id = mf.model_id "

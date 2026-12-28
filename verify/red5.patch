@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -1287,7 +1287,7 @@
+                     prefix = relative_dir + os.sep
+                     cursor = conn.execute(
+                         "UPDATE model_file SET state = ?, seen_at = ?, "
+-                        "file_mtime = NULL WHERE model_folder_id = ? "
++                        "file_mtime = file_mtime WHERE model_folder_id = ? "
+                         "AND (relpath = ? OR substr(relpath, 1, ?) = ?) AND state != ?",
+                         (
+                             STATE_UNREACHABLE,

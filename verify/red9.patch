@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -521,7 +521,7 @@
+         for folder_id, path in folders:
+             if not self._is_readable(path):
+                 continue
+-            known = self._known_files(folder_id)
++            known = self._known_files(folder_id) | self._returned_files(folder_id)
+             for abs_path, relpath in self._walk(path, set(), set()):
+                 if os.path.basename(relpath).lower() in names and relpath not in known:
+                     found.append((folder_id, abs_path, relpath))

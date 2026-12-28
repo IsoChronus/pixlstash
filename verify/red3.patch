@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -1325,7 +1325,7 @@
+         """
+         with self._hub.transaction() as conn:
+             cursor = conn.execute(
+-                "UPDATE model_file SET state = ?, seen_at = NULL "
++                "UPDATE model_file SET state = ? "
+                 "WHERE model_folder_id = ? "
+                 "AND (seen_at IS NULL OR seen_at < ?) AND state NOT IN (?, ?)",
+                 (STATE_MISSING, folder_id, scanned_at, STATE_MISSING, STATE_REMOVED),

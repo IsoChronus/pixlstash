@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -487,7 +487,7 @@
+             folder_id=folder_id, path=abs_path, state=STATE_PRESENT
+         )
+         # A digest that came with the file is newer than the one on its row.
+-        known = {} if sha256 else self._returned_files(folder_id, relpath)
++        known = {}
+         record = self._describe(abs_path, relpath, known, result, known_digest=sha256)
+         if record is None:
+             return None

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -1341,7 +1341,7 @@
+             self._hub.fetchone(
+                 "SELECT 1 FROM model_file WHERE model_folder_id = ? "
+                 "AND state NOT IN (?, ?) "
+-                "AND (seen_at IS NOT NULL OR state != ?) LIMIT 1",
++                "AND (1 OR state != ?) LIMIT 1",
+                 (folder_id, STATE_MISSING, STATE_REMOVED, STATE_UNREACHABLE),
+             )
+             is not None

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -598,7 +598,7 @@
+                 record = None
+             else:
+                 if returned is None:
+-                    returned = self._returned_files(folder_id)
++                    returned = {}
+                 record = self._describe(abs_path, relpath, returned, result)
+             if record is not None:
+                 batch.append(record)

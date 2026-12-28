@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -1244,7 +1244,7 @@
+             "INSERT INTO model_file (model_id, model_folder_id, relpath, state, "
+             "seen_at, file_mtime) VALUES (?, ?, ?, ?, ?, ?) "
+             "ON CONFLICT(model_folder_id, relpath) DO UPDATE SET "
+-            "model_id = excluded.model_id, state = excluded.state, "
++            "model_id = excluded.model_id, "
+             "seen_at = excluded.seen_at, file_mtime = excluded.file_mtime",
+             (
+                 model_id,

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -614,7 +614,7 @@
+         if batch:
+             written.update(self._write_batch(folder_id, batch, scanned_at))
+         result.arrived_model_ids = sorted(
+-            {model_id for relpath, model_id in written.items() if relpath not in known}
++            {model_id for relpath, model_id in written.items() if relpath not in known | (returned or {})}
+         )
+ 
+         # Before the missing sweep, never after: a subtree we could not read is

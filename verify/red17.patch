@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_folder_scanner.py
++++ b/pixlstash/services/model_folder_scanner.py
+@@ -768,7 +768,7 @@
+                 relpath=relpath,
+                 size=size,
+                 mtime_ns=mtime_ns,
+-                model_id=previous.model_id,
++                model_id=1,
+             )
+             if previous.has_header_facts:
+                 return record
