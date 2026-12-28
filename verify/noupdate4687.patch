@@ -1,0 +1,8 @@
+--- a/pixlstash/services/restore/schema_upgrade.py
++++ b/pixlstash/services/restore/schema_upgrade.py
+@@ -625,5 +625,4 @@
+             if not changed:
+                 continue
+-            snap.update(changed)
+             if changed.keys() - _HASH_SKIP_COLS:
+                 changed["metadata_hash"] = None
