@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/orientation.py
++++ b/pixlstash/utils/image_processing/orientation.py
+@@ -230,7 +230,7 @@ EXIF_PARSE_ERRORS = (SyntaxError, struct.error, ValueError)
+ #: Exif or GPS IFD pointer a seek cannot follow (``OverflowError`` past the
+ #: largest offset, ``ValueError`` below zero). ``ImageOps.exif_transpose``
+ #: writes the turned block back, so it raises them too.
+-EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError, OverflowError, ValueError)
++EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError)
+ 
+ 
+ def _warn_exif_does_not_parse(img: Image.Image, exc: Exception) -> None:
