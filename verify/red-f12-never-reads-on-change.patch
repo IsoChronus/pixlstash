@@ -1,0 +1,10 @@
+--- a/frontend/src/stores/useWorkflowsStore.js
++++ b/frontend/src/stores/useWorkflowsStore.js
+@@ -610,7 +610,6 @@
+     epoch += 1;
+     loading.value = false;
+     stale.value = true;
+-    if (followers.size) fetchCards();
+   }
+ 
+   // ── The selection's own verbs (v1.12 F3, #1455) ───────────────────────

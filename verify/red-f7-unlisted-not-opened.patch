@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useWorkflowNames.js
++++ b/frontend/src/composables/useWorkflowNames.js
+@@ -49,7 +49,7 @@
+       // anything asks for it.
+       const listed = new Map(cards.map(({ id, name }) => [id, name]));
+       for (const id of ids) if (listed.get(id)) names.set(id, listed.get(id));
+-      ids = ids.filter((id) => !listed.has(id));
++      ids = [];
+     } catch (err) {
+       console.warn(`[workflows] could not read ${ids.length} workflow names`, err);
+       return;

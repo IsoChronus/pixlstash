@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useWorkflowNames.js
++++ b/frontend/src/composables/useWorkflowNames.js
+@@ -12,7 +12,7 @@
+ let unread = [];
+ // Up to this many are opened one by one: each open still counts every picture,
+ // but the grid read finds every workflow's covers too.
+-const OPEN_AT_MOST = 4;
++const OPEN_AT_MOST = 0;
+ // A read that lands after a credential change belongs to the old one.
+ let session = 0;
+ 

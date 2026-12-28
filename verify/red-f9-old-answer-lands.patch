@@ -1,0 +1,11 @@
+--- a/frontend/src/stores/useWorkflowsStore.js
++++ b/frontend/src/stores/useWorkflowsStore.js
+@@ -607,8 +607,6 @@
+     // Only a store that has been read: bumping the epoch under a first read
+     // still on the wire would discard it with nothing to replace it.
+     if (!loaded.value) return;
+-    epoch += 1;
+-    loading.value = false;
+     stale.value = true;
+     if (followers.size) fetchCards();
+   }

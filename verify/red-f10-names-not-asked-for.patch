@@ -1,0 +1,14 @@
+--- a/frontend/src/composables/useWorkflowNames.js
++++ b/frontend/src/composables/useWorkflowNames.js
+@@ -48,7 +48,10 @@
+       // Only the names asked for: another workflow can be renamed before
+       // anything asks for it.
+       const listed = new Map(cards.map(({ id, name }) => [id, name]));
+-      for (const id of ids) if (listed.get(id)) names.set(id, listed.get(id));
++      for (const [id, name] of listed) {
++        asked.add(id);
++        if (name) names.set(id, name);
++      }
+       ids = ids.filter((id) => !listed.has(id));
+     } catch (err) {
+       console.warn(`[workflows] could not read ${ids.length} workflow names`, err);

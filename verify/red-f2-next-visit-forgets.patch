@@ -1,0 +1,10 @@
+--- a/frontend/src/stores/useWorkflowsStore.js
++++ b/frontend/src/stores/useWorkflowsStore.js
+@@ -588,7 +588,6 @@
+           return;
+         }
+         followers.add(me);
+-        if (stale.value) fetchCards();
+       },
+       { immediate: true },
+     );
