@@ -1,0 +1,25 @@
+diff --git a/pixlstash/utils/image_processing/image_utils.py b/pixlstash/utils/image_processing/image_utils.py
+index 91272aecf..1d0ee4071 100644
+--- a/pixlstash/utils/image_processing/image_utils.py
++++ b/pixlstash/utils/image_processing/image_utils.py
+@@ -273,7 +273,7 @@ class ImageUtils:
+             except OSError:
+                 return {}
+         try:
+-            metadata = ImageUtils._extract_embedded_metadata_cached(
++            return ImageUtils._extract_embedded_metadata_cached(
+                 file_path, mtime, opened
+             )
+         except (OSError, MemoryError) as exc:
+@@ -287,11 +287,6 @@ class ImageUtils:
+                 exc,
+             )
+             return {}
+-        if not metadata and handle is None and not os.path.exists(file_path):
+-            # The file went away during the read, with its drive perhaps. The
+-            # empty answer must not be given again once the file is back.
+-            ImageUtils._extract_embedded_metadata_cached.cache_clear()
+-        return metadata
+ 
+     @staticmethod
+     @functools.lru_cache(maxsize=512)
