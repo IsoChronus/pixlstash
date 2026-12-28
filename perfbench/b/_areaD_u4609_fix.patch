@@ -1,0 +1,46 @@
+--- a/pixlstash/tasks/text_score_task.py
++++ b/pixlstash/tasks/text_score_task.py
+@@ -102,7 +102,7 @@
+             return ImageUtils.load_image_or_video(file_path)
+         short, long = sorted((pic.width, pic.height))
+         return ImageUtils.load_image_reduced(
+-            file_path, math.ceil(cls.SHORT_SIDE * long / short)
++            file_path, math.ceil(cls.SHORT_SIDE * long / short), cls.SHORT_SIDE
+         )
+ 
+     @staticmethod
+--- a/pixlstash/utils/image_processing/image_utils.py
++++ b/pixlstash/utils/image_processing/image_utils.py
+@@ -1094,7 +1094,9 @@
+             return None
+ 
+     @staticmethod
+-    def load_image_reduced(file_path: str, max_side: int) -> Optional[np.ndarray]:
++    def load_image_reduced(
++        file_path: str, max_side: int, short_side: Optional[int] = None
++    ) -> Optional[np.ndarray]:
+         """Load an image at reduced resolution, returning an RGB numpy array.
+ 
+         For JPEG files, PIL's ``draft()`` instructs the JPEG decoder to use DCT
+@@ -1104,15 +1106,20 @@
+         WebP, and other formats ``draft()`` is a no-op and a normal decode +
+         cv2 resize is performed instead.
+ 
++        ``draft()`` keeps both sides at or above the size it is given, so a wide
++        photo is only decoded smaller when ``short_side`` names the short side
++        that is wanted.
++
+         The returned array has its longest side <= ``max_side``.
+         """
+         try:
+             require_regular_file(file_path)
+             arr = None
++            side = short_side or max_side
+             try:
+                 with Image.open(file_path) as img:
+                     # Must be called before load()/convert(); no-op for non-JPEG.
+-                    img.draft("RGB", (max_side, max_side))
++                    img.draft("RGB", (side, side))
+                     img = exif_transposed(img)
+                     arr = np.array(img.convert("RGB"))
+             except Image.DecompressionBombError:

@@ -1,0 +1,117 @@
+--- a/pixlstash/tagger_plugins/pixlstash_tagger.py
++++ b/pixlstash/tagger_plugins/pixlstash_tagger.py
+@@ -614,9 +614,10 @@
+             batch = items[batch_start : batch_start + batch_size]
+             batch_paths = []
+             batch_tensors = []
++            device = self._device
+             for path, image in batch:
+                 try:
+-                    batch_tensors.append(self._pixels(image, image_size))
++                    batch_tensors.append(self._prepared(image, image_size, device))
+                     batch_paths.append(path)
+                 except Exception as e:
+                     logger.error(
+@@ -625,7 +626,6 @@
+             if not batch_tensors:
+                 continue
+             pixels = torch.stack(batch_tensors)
+-            device = self._device
+             try:
+                 inputs = self._model_input(pixels, device, self._dtype)
+                 with torch.inference_mode():
+@@ -723,9 +723,10 @@
+             batch = items[batch_start : batch_start + batch_size]
+             batch_paths = []
+             batch_tensors = []
++            device = self._device
+             for path, image in batch:
+                 try:
+-                    batch_tensors.append(self._pixels(image, image_size))
++                    batch_tensors.append(self._prepared(image, image_size, device))
+                     batch_paths.append(path)
+                 except Exception as e:
+                     logger.error(
+@@ -734,7 +735,6 @@
+             if not batch_tensors:
+                 continue
+             pixels = torch.stack(batch_tensors)
+-            device = self._device
+             dtype = self._dtype
+             try:
+                 inputs = self._model_input(pixels, device, dtype)
+@@ -1025,6 +1025,16 @@
+             ]
+         )
+ 
++    def _prepared(self, image: Image.Image, image_size: int, device):
++        """What is done to one picture before the batch goes to *device*.
++
++        For a card, only the resize. The CPU takes the whole transform: the
++        batch step is slower there and needs more memory.
++        """
++        if is_accelerated(device):
++            return self._pixels(image, image_size)
++        return self._get_transform(image_size)(image)
++
+     @staticmethod
+     def _pixels(image: Image.Image, image_size: int):
+         """*image* resized to a square, as a uint8 HWC tensor.
+@@ -1040,9 +1050,14 @@
+ 
+     @staticmethod
+     def _model_input(pixels, device, dtype):
+-        """``ToTensor`` and ``Normalize`` of a uint8 NHWC batch, run on *device*."""
++        """``ToTensor`` and ``Normalize`` of a uint8 NHWC batch, run on *device*.
++
++        A batch the transform has already made ready only moves there.
++        """
+         import torch
+ 
++        if pixels.is_floating_point():
++            return pixels.to(device=device, dtype=dtype)
+         batch = pixels.to(device).permute(0, 3, 1, 2).to(torch.float32).div(255)
+         mean = torch.tensor(_IMAGENET_MEAN, device=device).view(1, 3, 1, 1)
+         std = torch.tensor(_IMAGENET_STD, device=device).view(1, 3, 1, 1)
+--- a/tests/test_pixlstash_tagger_dinov3.py
++++ b/tests/test_pixlstash_tagger_dinov3.py
+@@ -16,6 +16,7 @@
+ from torchvision import transforms
+ 
+ from pixlstash.inference.model_lifecycle import ModelLifecycleManager
++from pixlstash.tagger_plugins import pixlstash_tagger
+ from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+ from pixlstash.utils.service.caption_utils import sanitise_tag
+ from pixlstash.tagger_plugins.pixlstash_tagger import (
+@@ -237,8 +238,11 @@
+     assert service._model.classifier[2].weight.grad is None  # zeroed afterwards
+ 
+ 
+-def test_tagging_normalises_the_batch_rather_than_each_picture(model_dir, monkeypatch):
+-    """Each picture is only resized; the batch is normalised in one step.
++@pytest.mark.parametrize("card", [True, False])
++def test_a_card_normalises_the_batch_rather_than_each_picture(
++    model_dir, monkeypatch, card
++):
++    """For a card each picture is only resized; the CPU takes the transform.
+ 
+     The model's input must not change: the scores are those the torchvision
+     transform gives, picture by picture.
+@@ -270,6 +274,7 @@
+         return normalise(self, tensor)
+ 
+     monkeypatch.setattr(transforms.Normalize, "forward", counting_normalise)
++    monkeypatch.setattr(pixlstash_tagger, "is_accelerated", lambda device: card)
+     items = list(enumerate(images))
+     # 0.4 keeps some of this random model's labels, so tag_items is compared
+     # on tags rather than on two empty lists.
+@@ -278,7 +283,8 @@
+     )
+     assert service.tag_items(items, threshold=0.4, image_size=64) == tags
+     assert all(tags.values())
+-    assert normalised == []
++    # Once for each picture of the two calls on the CPU, never for a card.
++    assert len(normalised) == (0 if card else 2 * len(images))
+ 
+     for key, row in enumerate(expected):
+         assert scores[key] == {sanitise_tag(label): p for label, p in zip(LABELS, row)}
