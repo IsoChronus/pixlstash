@@ -1,0 +1,13 @@
+diff --git a/pixlstash/routes/pictures/_crud.py b/pixlstash/routes/pictures/_crud.py
+index 67d4285b0..e1c9ebb39 100644
+--- a/pixlstash/routes/pictures/_crud.py
++++ b/pixlstash/routes/pictures/_crud.py
+@@ -1618,7 +1618,7 @@ def register_routes(router, server):
+             server,
+             picture_id,
+             edited_tags=edited_tags,
+-            description_edited=params.get("description") is not None,
++            description_edited="description" in params,
+         )
+ 
+         if picture is None:
