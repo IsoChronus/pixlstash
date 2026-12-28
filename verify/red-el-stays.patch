@@ -1,0 +1,11 @@
+--- a/frontend/src/Root.vue
++++ b/frontend/src/Root.vue
+@@ -51,7 +51,7 @@
+ // A share link can also end while its tab is open. Only a link has a session
+ // context, and signing out drops it first, so an owner's sign-out says nothing.
+ watch(isAuthenticated, (signedIn) => {
+-  tokenError.value = !signedIn && sessionContext.value ? LINK_ENDED : null;
++  if (!signedIn && sessionContext.value) tokenError.value = LINK_ENDED;
+ });
+ 
+ onMounted(async () => {
