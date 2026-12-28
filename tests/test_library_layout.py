@@ -2951,6 +2951,45 @@ def test_a_plan_checks_a_destination_folder_once(library, monkeypatch):
     assert checks == {20: 1, 200: 1}
 
 
+def test_a_plan_resolves_one_folder_for_all_the_new_folders_in_it(
+    library, tmp_path, monkeypatch
+):
+    """A folder that does not exist yet cannot be a link, so the nearest one
+    that does answers for all of them. A link beside them is still followed."""
+    _require_symlinks(tmp_path, directory=True)
+    session, root = library["session"], library["root"]
+    _settled(library)
+    outside = tmp_path / "another-volume"
+    outside.mkdir()
+    shoots = os.path.join(root, "2024 Shoots")
+    link = os.path.join(shoots, "Person 3")
+    os.symlink(str(outside), link, target_is_directory=True)
+    ids = []
+    for number in range(6):
+        ids.append(_plant(library, f"a/{number}.png"))
+        person = Character(name=f"Person {number}")
+        session.add(person)
+        session.commit()
+        face = session.exec(select(Face).where(Face.picture_id == ids[-1])).one()
+        face.character_id = person.id
+        session.add(face)
+    session.commit()
+    resolve = engine.resolve_path_within
+    checked = []
+
+    def note(base_dir, *segments):
+        checked.append(os.path.join(*segments))
+        return resolve(base_dir, *segments)
+
+    monkeypatch.setattr(engine, "resolve_path_within", note)
+    plan, skipped, _examined, _last = migration.plan_migration(session, root)
+
+    assert skipped == [(ids[3], "destination_outside_root")]
+    assert [move.picture_id for move in plan] == ids[:3] + ids[4:]
+    assert len({os.path.dirname(move.destination_path) for move in plan}) == 5
+    assert checked == [shoots, link]
+
+
 def test_a_plan_refuses_every_picture_for_a_linked_folder(library, tmp_path):
     """A folder that passed answers for itself only, and one that did not
     answers for nothing."""
