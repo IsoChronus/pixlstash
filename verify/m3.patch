@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/insightface_model_utils.py
++++ b/pixlstash/utils/insightface_model_utils.py
+@@ -284,7 +284,7 @@
+         # A download that stopped part-way. Nothing was unpacked from it, so the
+         # files in the folder are what an earlier stop left there.
+         logger.info("InsightFace pack zip %s is cut short: %s", zip_path, exc)
+-        return False
++        return True
+     return all(
+         os.path.getsize(os.path.join(pack_dir, name)) >= sizes.get(name, 0)
+         for name in names

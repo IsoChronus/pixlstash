@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/insightface_model_utils.py
++++ b/pixlstash/utils/insightface_model_utils.py
+@@ -275,7 +275,7 @@
+     if not all(os.path.isfile(os.path.join(pack_dir, name)) for name in names):
+         return False
+     zip_path = pack_dir + ".zip"
+-    if not names or model_pack in _DOWNLOADABLE_PACKS or not os.path.isfile(zip_path):
++    if zip_path:
+         return True
+     try:
+         with zipfile.ZipFile(zip_path) as archive:
