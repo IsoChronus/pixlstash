@@ -1,0 +1,30 @@
+diff --git a/pixlstash/tasks/orientation_task.py b/pixlstash/tasks/orientation_task.py
+index edaeea27f..182424f78 100644
+--- a/pixlstash/tasks/orientation_task.py
++++ b/pixlstash/tasks/orientation_task.py
+@@ -106,19 +106,18 @@ class OrientationTask(BaseTask):
+             )
+             if not file_path:
+                 continue
+-            # read_orientation never raises: an unreadable or orientation-less
+-            # file reports 1, which is what the decoders assume anyway. Writing
+-            # that is what makes the probe terminate instead of re-selecting the
+-            # same rows for ever.
+-            orientation = read_orientation(str(file_path))
+             # Held, not stored as 1, while its drive is unplugged: the finder
+             # looks only for a NULL orientation. Another stage may have held it
+-            # first. Asked after the read, because the drive can go during it.
++            # first.
+             if not os.path.exists(
+                 file_path
+             ) and self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path):
+                 continue
+-            updates.append((int(pic.id), orientation))
++            # read_orientation never raises: an unreadable or orientation-less
++            # file reports 1, which is what the decoders assume anyway. Writing
++            # that is what makes the probe terminate instead of re-selecting the
++            # same rows for ever.
++            updates.append((int(pic.id), read_orientation(str(file_path))))
+ 
+         if not updates:
+             return {"changed_count": 0, "changed": []}
