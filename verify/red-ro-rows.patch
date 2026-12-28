@@ -1,0 +1,210 @@
+--- a/frontend/src/components/panels/SelectionMenu.vue
++++ b/frontend/src/components/panels/SelectionMenu.vue
+@@ -70,7 +70,6 @@
+       <!-- Stack (mirrors ImageGridContextMenu.vue) -->
+       <button
+         v-if="showCreateStackButton"
+-        role="menuitem"
+         class="ctx-item"
+         :disabled="isReadOnly"
+         @click="
+@@ -87,7 +86,6 @@
+       </button>
+       <button
+         v-if="showGroupStackButton"
+-        role="menuitem"
+         class="ctx-item"
+         :disabled="isReadOnly"
+         @click="
+@@ -123,7 +121,6 @@
+     <!-- ── Tag + the four tool groups (mirrors ImageGridContextMenu.vue) ── -->
+     <template v-if="!isScrapheapView">
+       <button
+-        role="menuitem"
+         class="ctx-item"
+         :disabled="selectedCount === 0 || isReadOnly"
+         aria-keyshortcuts="T"
+@@ -146,7 +143,6 @@
+         @mouseleave="openGroup = null"
+       >
+         <button
+-          role="menuitem"
+           class="ctx-item"
+           aria-haspopup="menu"
+           :aria-expanded="openGroup === 'analyse'"
+@@ -162,7 +158,6 @@
+             <button
+               v-for="plugin in taggerPlugins"
+               :key="plugin.name"
+-              role="menuitem"
+               class="ctx-item"
+               :disabled="selectedCount === 0 || isReadOnly"
+               @click="
+@@ -182,7 +177,6 @@
+             <button
+               v-for="plugin in captionerPlugins"
+               :key="plugin.name"
+-              role="menuitem"
+               class="ctx-item"
+               :disabled="selectedCount === 0 || isReadOnly"
+               @click="
+@@ -199,7 +193,6 @@
+           </template>
+           <div class="ctx-sep" role="separator" />
+           <button
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly"
+             @click="
+@@ -215,7 +208,6 @@
+             Segment
+           </button>
+           <button
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly"
+             @click="
+@@ -243,7 +235,6 @@
+         @mouseleave="openGroup = null"
+       >
+         <button
+-          role="menuitem"
+           class="ctx-item"
+           aria-haspopup="menu"
+           :aria-expanded="openGroup === 'generate'"
+@@ -256,7 +247,6 @@
+         <div v-if="openGroup === 'generate'" v-submenu-fit class="ctx-submenu" role="menu">
+           <button
+             v-if="comfyuiConfigured"
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly"
+             @click="
+@@ -269,7 +259,6 @@
+           </button>
+           <button
+             v-if="comfyuiConfigured"
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly"
+             @click="
+@@ -282,7 +271,6 @@
+           </button>
+           <button
+             v-if="comfyuiConfigured"
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly"
+             @click="
+@@ -304,7 +292,6 @@
+         @mouseleave="openGroup = null"
+       >
+         <button
+-          role="menuitem"
+           class="ctx-item"
+           aria-haspopup="menu"
+           :aria-expanded="openGroup === 'adjust'"
+@@ -321,7 +308,6 @@
+                selection can carry a rotation, since the tooltip is what points
+                at the copy route. -->
+           <button
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly || !!rotateBlockReason"
+             @click="
+@@ -334,7 +320,6 @@
+             {{ rotateLeftLabel }}
+           </button>
+           <button
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly || !!rotateBlockReason"
+             @click="
+@@ -348,7 +333,6 @@
+           </button>
+           <button
+             v-if="hasPluginOptions"
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0 || isReadOnly"
+             @click="
+@@ -371,7 +355,6 @@
+         @mouseleave="openGroup = null"
+       >
+         <button
+-          role="menuitem"
+           class="ctx-item"
+           aria-haspopup="menu"
+           :aria-expanded="openGroup === 'restore'"
+@@ -385,7 +368,6 @@
+           <button
+             v-for="cp in recentSnapshots"
+             :key="cp.id"
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="identicalSnapshotIds.has(cp.id)"
+             @click="handleRestoreFromSnapshot(cp.id)"
+@@ -420,7 +402,6 @@
+         @mouseleave="openGroup = null"
+       >
+         <button
+-          role="menuitem"
+           class="ctx-item"
+           aria-haspopup="menu"
+           :aria-expanded="openGroup === 'find'"
+@@ -432,7 +413,6 @@
+         </button>
+         <div v-if="openGroup === 'find'" v-submenu-fit class="ctx-submenu" role="menu">
+           <button
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0"
+             @click="
+@@ -447,7 +427,6 @@
+           <!-- Any two pictures, ComfyUI or not. Greyed with its reason
+                otherwise, mirrored in ImageGridContextMenu.vue. -->
+           <button
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="!!compareBlockReason"
+             @click="
+@@ -469,7 +448,6 @@
+                greyed with its reason otherwise. Mirrored in
+                ImageGridContextMenu.vue. -->
+           <button
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="!!seedClusterReason"
+             data-testid="start-cluster"
+@@ -502,7 +480,6 @@
+         @mouseleave="openGroup = null"
+       >
+         <button
+-          role="menuitem"
+           class="ctx-item"
+           :disabled="selectedCount === 0"
+           aria-haspopup="true"
+@@ -521,7 +498,6 @@
+           <button
+             v-for="library in otherLibraries"
+             :key="library.uuid"
+-            role="menuitem"
+             class="ctx-item"
+             :disabled="selectedCount === 0"
+             @click="
+@@ -546,7 +522,6 @@
+          Scrapheap menu in ImageGridContextMenu.vue). -->
+     <button
+       v-if="showRemoveButton"
+-      role="menuitem"
+       class="ctx-item"
+       :disabled="selectedCount === 0 || isReadOnly"
+       @click="
+@@ -558,7 +533,6 @@
+       {{ removeButtonLabel }}
+     </button>
+     <button
+-      role="menuitem"
+       class="ctx-item ctx-item--danger"
+       :disabled="selectedCount === 0 || isReadOnly"
+       aria-keyshortcuts="Delete"

@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/StudioSelectionBar.vue
++++ b/frontend/src/components/panels/StudioSelectionBar.vue
+@@ -87,7 +87,6 @@
+       </template>
+       <div
+         class="ctx-menu"
+-        role="menu"
+         aria-label="Project"
+         tabindex="-1"
+         @keydown="onMenuKeydown"

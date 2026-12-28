@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SelectionMenu.vue
++++ b/frontend/src/components/panels/SelectionMenu.vue
+@@ -2,7 +2,6 @@
+   <div
+     ref="selectionMenuPanelRef"
+     class="selection-menu-panel ctx-menu"
+-    role="menu"
+     aria-label="Selection"
+     :class="{ 'ctx-flip-sub': selectionPanelFlipped }"
+     @keydown="onSelectionMenuKeydown"

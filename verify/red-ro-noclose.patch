@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/Toolbar.vue
++++ b/frontend/src/components/panels/Toolbar.vue
+@@ -755,7 +755,7 @@
+       sortStore.selectedSimilarityCharacter = selectedValue;
+     }
+     gbCommitSortSelection(SIMILARITY_SORT_KEY_GB);
+-    if (closeMenu) gbSortMenuOpen.value = false;
++    
+   }
+ }
+ 

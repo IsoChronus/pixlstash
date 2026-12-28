@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/Toolbar.vue
++++ b/frontend/src/components/panels/Toolbar.vue
+@@ -161,7 +161,7 @@
+                   }"
+                   type="button"
+                   role="radio"
+-                  :aria-checked="gbSimilarityCharacterModel === opt.value"
++                  
+                   :tabindex="opt.value === gbSimilarityTabStop ? 0 : -1"
+                   :disabled="!gbHasSimilarityOptions"
+                   :title="opt.text"

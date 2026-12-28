@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/Toolbar.vue
++++ b/frontend/src/components/panels/Toolbar.vue
+@@ -744,7 +744,7 @@
+     gbSimilarityRows.value,
+     gbSimilarityCharacterModel.value,
+   );
+-  if (id !== undefined) gbHandleSimilarityOptionClick(id, false);
++  if (id !== undefined) gbHandleSimilarityOptionClick(id);
+ }
+ 
+ function gbHandleSimilarityOptionClick(selectedValue, closeMenu = true) {

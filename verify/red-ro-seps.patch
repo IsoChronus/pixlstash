@@ -1,0 +1,38 @@
+--- a/frontend/src/components/panels/SelectionMenu.vue
++++ b/frontend/src/components/panels/SelectionMenu.vue
+@@ -117,7 +117,7 @@
+         @dissolve-stacks="forward('dissolve-stacks')"
+         @keep-cover-only="forward('keep-cover-only')"
+       />
+-      <div class="ctx-sep" role="separator" />
++      <div class="ctx-sep" />
+     </template>
+ 
+     <!-- ── Tag + the four tool groups (mirrors ImageGridContextMenu.vue) ── -->
+@@ -197,7 +197,7 @@
+               >
+             </button>
+           </template>
+-          <div class="ctx-sep" role="separator" />
++          <div class="ctx-sep" />
+           <button
+             role="menuitem"
+             class="ctx-item"
+@@ -490,7 +490,7 @@
+           </button>
+         </div>
+       </div>
+-      <div class="ctx-sep" role="separator" />
++      <div class="ctx-sep" />
+     </template>
+ 
+     <!-- ── Move to library (mirrors ImageGridContextMenu.vue) ────────── -->
+@@ -534,7 +534,7 @@
+           </button>
+         </div>
+       </div>
+-      <div class="ctx-sep" role="separator" />
++      <div class="ctx-sep" />
+     </template>
+ 
+     <!-- ── Restore / Delete ────────────────────────

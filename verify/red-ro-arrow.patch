@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/Toolbar.vue
++++ b/frontend/src/components/panels/Toolbar.vue
+@@ -150,7 +150,7 @@
+                 }"
+                 role="radiogroup"
+                 aria-label="Similarity to"
+-                @keydown="gbHandleSimilarityKeydown"
++                
+               >
+                 <button
+                   v-for="opt in sortStore.similarityCharacterOptions ?? []"

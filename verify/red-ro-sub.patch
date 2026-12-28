@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/SelectionMenu.vue
++++ b/frontend/src/components/panels/SelectionMenu.vue
+@@ -517,7 +517,7 @@
+           Move to library
+           <v-icon class="ctx-arrow">mdi-chevron-right</v-icon>
+         </button>
+-        <div v-if="openGroup === 'move'" v-submenu-fit class="ctx-submenu" role="menu">
++        <div v-if="openGroup === 'move'" v-submenu-fit class="ctx-submenu">
+           <button
+             v-for="library in otherLibraries"
+             :key="library.uuid"
