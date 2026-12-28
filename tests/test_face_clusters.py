@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from scipy.spatial.distance import pdist
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -81,9 +82,9 @@ def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
     linked = []
     real_linked = face_clusters._linked
 
-    def counted_linked(units, threshold):
-        linked.append(len(units))
-        return real_linked(units, threshold)
+    def counted_linked(vectors, threshold):
+        linked.append(len(vectors))
+        return real_linked(vectors, threshold)
 
     monkeypatch.setattr(face_clusters, "_linked", counted_linked)
     monkeypatch.setattr(face_clusters, "_MOST_LINKED", 60, raising=False)
@@ -93,6 +94,41 @@ def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
     assert [[pid for pid, _ in c.members] for c in clusters] == [
         [pid for pid, _ in c.members] for c in exact_clusters
     ]
+
+
+@pytest.mark.parametrize("count", [2, 17, 200, 530])
+def test_distances_are_those_of_every_pair_and_never_below_zero(count):
+    """The linkage takes them in ``pdist``'s order. The same face twice is at
+    distance zero, which rounding must not turn negative."""
+    rng = np.random.default_rng(7)
+    vectors = rng.standard_normal((count, 512))
+    vectors[count // 2 :] = vectors[: count - count // 2]
+    units = face_clusters._unit(vectors)
+    distances = face_clusters._distances(units)
+    # A sum of 512 products, rounded in another order.
+    assert np.allclose(distances, pdist(units, "cosine"), rtol=0, atol=1e-13)
+    assert distances.min() >= 0
+
+
+def test_equally_close_faces_come_in_the_order_of_their_exact_centrality():
+    """Two faces are equally close to their centre but for the last bits, so a
+    cluster has the very numbers of ``centrality`` and ``centroid``: rounded in
+    another way, the pair would change places."""
+    rng = np.random.default_rng(11)
+    looks = rng.standard_normal((40, 512))
+    faces = [
+        (pid, (looks[pid % 40] + rng.standard_normal(512) * 0.6).astype(np.float32))
+        for pid in range(1, 91)
+    ]
+    embeddings = dict(faces)
+    clusters, _ = cluster_faces(faces)
+    assert len(clusters) == 40
+    for cluster in clusters:
+        ids = sorted(pid for pid, _ in cluster.members)
+        units = face_clusters._unit([embeddings[pid] for pid in ids])
+        scores = zip(ids, centrality(units), strict=True)
+        assert cluster.members == sorted(scores, key=lambda m: (-m[1], m[0]))
+        assert np.array_equal(cluster.centroid, centroid(units))
 
 
 def test_ranked_by_likeness_puts_the_centre_first_and_its_twin_above_others():
@@ -450,9 +486,9 @@ def view(monkeypatch):
     grouped = []
     real_linked = face_clusters._linked
 
-    def counted_linked(units, threshold):
-        grouped.append(len(units))
-        return real_linked(units, threshold)
+    def counted_linked(vectors, threshold):
+        grouped.append(len(vectors))
+        return real_linked(vectors, threshold)
 
     monkeypatch.setattr(face_clusters, "_linked", counted_linked)
     monkeypatch.setattr(face_clusters, "_PERSON_CLUSTERS", {})

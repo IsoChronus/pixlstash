@@ -160,8 +160,8 @@ def cluster_faces(
     """
     if len(faces) < 2:
         return [], [pid for pid, _ in faces]
-    units = _unit([vec for _, vec in faces])
-    labels = _labels(units, [pid for pid, _ in faces], threshold)
+    vectors = [vec for _, vec in faces]
+    labels = _labels(vectors, [pid for pid, _ in faces], threshold)
     groups: dict[int, list[int]] = {}
     for index, label in enumerate(labels):
         groups.setdefault(int(label), []).append(index)
@@ -170,27 +170,33 @@ def cluster_faces(
         if len(indices) == 1:
             unclustered.append(faces[indices[0]][0])
             continue
-        vecs = units[indices]
-        cohesion = _cohesion(vecs)
+        units = _unit([vectors[i] for i in indices])
+        # `centrality` and `centroid` of the units, sharing their steps. Two
+        # faces are equally close to their centre but for the last bits, which
+        # then order them: the second `_unit` keeps those bits.
+        again = _unit(units)
+        centre = _unit(again.mean(axis=0))
         members = sorted(
-            zip((faces[i][0] for i in indices), centrality(vecs), strict=True),
+            zip((faces[i][0] for i in indices), (again @ centre).tolist(), strict=True),
             key=lambda m: (-m[1], m[0]),
         )
-        clusters.append(Cluster(members, cohesion, centroid(vecs)))
+        clusters.append(Cluster(members, _cohesion(units), centre))
     clusters.sort(key=lambda c: (-len(c.members), c.members[0][0]))
     return clusters, sorted(unclustered)
 
 
-def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.ndarray:
+def _labels(vectors: list, picture_ids: list[int], threshold: float) -> np.ndarray:
     """Each face's group: average linkage cut at ``1 - threshold``, on a sample
     of ``_MOST_LINKED`` faces past that many (see :func:`cluster_faces`)."""
-    if len(units) <= _MOST_LINKED:
-        return _linked(units, threshold)
+    if len(vectors) <= _MOST_LINKED:
+        return _linked(vectors, threshold)
     # Golden-ratio hashing spreads the sample over the person's pictures, and a
     # face added later moves at most one other face out of it.
     keys = np.asarray(picture_ids, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
     sample = np.sort(np.argsort(keys, kind="stable")[:_MOST_LINKED])
-    _, sampled = np.unique(_linked(units[sample], threshold), return_inverse=True)
+    linked = _linked([vectors[i] for i in sample], threshold)
+    _, sampled = np.unique(linked, return_inverse=True)
+    units = _unit(vectors)
     # A face's mean likeness to a group's faces is its likeness to the mean of
     # their unit vectors: the measure two groups merge on.
     means = np.zeros((sampled.max() + 1, units.shape[1]))
@@ -214,12 +220,41 @@ def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.n
     return labels
 
 
-def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
+def _linked(vectors: list, threshold: float) -> np.ndarray:
+    # `linkage` copies the distances, the largest thing here. No one holds the
+    # unit vectors by then.
     return fcluster(
-        linkage(units, method="average", metric="cosine"),
+        linkage(_distances(_unit(vectors)), method="average"),
         t=1.0 - threshold,
         criterion="distance",
     )
+
+
+def _distances(units: np.ndarray) -> np.ndarray:
+    """The cosine distance of every two of the unit *units*, in the order of
+    scipy's ``pdist``, which compares one pair at a time and takes far longer."""
+    n, dims = units.shape
+    out = np.empty(n * (n - 1) // 2)
+    # OpenBLAS starts a thread per core for a larger product than rows by
+    # columns. On a busy computer that takes several times longer than pdist.
+    rows, wide = 16, 512
+    columns = max(1, 2**18 // (rows * dims))
+    alike = np.empty((rows, wide))
+    for top in range(0, n, rows):
+        some = units[top : top + rows]
+        for left in range(top, n, wide):
+            right = min(left + wide, n)
+            for at in range(left, right, columns):
+                to = min(at + columns, right)
+                part = alike[: len(some), at - left : to - left]
+                np.matmul(some, units[at:to].T, out=part)
+            for row in range(top, min(top + rows, right - 1)):
+                first = max(row + 1, left)
+                begin = row * n - row * (row + 1) // 2 + first - row - 1
+                line = alike[row - top, first - left : right - left]
+                np.subtract(1.0, line, out=out[begin : begin + len(line)])
+    # Rounding can put two equal faces a hair below zero.
+    return np.maximum(out, 0.0, out=out)
 
 
 def _cohesion(units: np.ndarray) -> float:
