@@ -1,0 +1,14 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -3489,7 +3489,10 @@
+                 *live,
+                 Picture.faces.any(),
+             ),
+-            TaskType.TEXT_EMBEDDING: (*text_ready, Picture.text_embedding.is_(None)),
++            TaskType.TEXT_EMBEDDING: (
++                Picture.description.is_not(None),
++                Picture.text_embedding.is_(None),
++            ),
+             TaskType.SOURCE_FACE_LIKENESS: (
+                 MissingSourceFaceLikenessCharacterFinder.candidate_filter()
+             ),
