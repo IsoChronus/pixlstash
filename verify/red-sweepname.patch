@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/image_utils.py
++++ b/pixlstash/utils/image_processing/image_utils.py
+@@ -110,7 +110,7 @@
+ #: A finished copy's file name, "-checked" when it was made from a file a share
+ #: link's recipient may read. Nothing else in the folder is ever deleted as
+ #: a copy, so a stray file the owner put there is left alone.
+-VIDEO_COPY_NAME = re.compile(r"^\d+(-checked)?\.mp4$")
++VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
+ # The picture route caches a watermarked or turned render of a picture in the
+ # vault beside its original, as ``{stem}{suffix}{ext}``. A cached render is
+ # valid by mtime alone, so a cache takes a new name whenever what its renders

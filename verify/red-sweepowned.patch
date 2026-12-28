@@ -1,0 +1,11 @@
+--- a/pixlstash/maintenance.py
++++ b/pixlstash/maintenance.py
+@@ -139,7 +139,7 @@
+                 for picture_id in self.vault.db.run_immediate_read_task(
+                     lambda session: session.exec(select(VideoCopy.picture_id)).all()
+                 )
+-                for checked in ("", "-checked")
++                for checked in ("",)
+             }
+             leftovers = [
+                 name

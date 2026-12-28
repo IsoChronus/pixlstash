@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_thumbnails.py
++++ b/pixlstash/routes/pictures/_thumbnails.py
+@@ -640,7 +640,7 @@
+             row.source_bytes,
+             row.source_mtime,
+         ):
+-            for checked in (True,) if shared else (True, False):
++            for checked in (True, False):
+                 path = ImageUtils.video_copy_path(vault.image_root, picture_id, checked)
+                 # The row's own size: an older version can leave a copy under
+                 # the other name behind.

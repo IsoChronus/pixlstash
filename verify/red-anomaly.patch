@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_anomaly.py
++++ b/pixlstash/routes/pictures/_anomaly.py
+@@ -169,7 +169,7 @@
+ 
+         # Opened before the cache is asked: a request that may not read the file
+         # gets no cached answer either.
+-        shared = is_resource_scoped_request(request)
++        shared = False
+         try:
+             picture_file = open_picture_for(server.vault, request, rel_path)
+         except OSError as exc:

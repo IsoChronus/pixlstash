@@ -1,0 +1,29 @@
+--- a/pixlstash/routes/pictures/_thumbnails.py
++++ b/pixlstash/routes/pictures/_thumbnails.py
+@@ -306,7 +306,7 @@
+             thumb_path = ImageUtils.derived_media_path(
+                 vault.image_root, file_path, "shared-thumbnail"
+             )
+-            existing = thumb_path if os.path.isfile(thumb_path or "") else None
++            existing = None
+         else:
+             thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
+             existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
+@@ -469,7 +469,7 @@
+         cached = ImageUtils.derived_media_path(vault.image_root, file_path, kind)
+ 
+         def fresh_cache() -> bool:
+-            return bool(
++            return not is_resource_scoped_request(request) and bool(
+                 cached
+                 and os.path.isfile(cached)
+                 and not discard_stale_thumbnail(id, source_path, cached)
+@@ -544,7 +544,7 @@
+         cached = ImageUtils.derived_media_path(vault.image_root, file_path, kind)
+ 
+         def read_cached() -> Optional[dict]:
+-            if not cached or not os.path.isfile(cached):
++            if is_resource_scoped_request(request) or not os.path.isfile(cached):
+                 return None
+             if discard_stale_thumbnail(id, source_path, cached):
+                 return None
