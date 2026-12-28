@@ -45,6 +45,14 @@ const BACKEND_URL = API_BASE_URL;
 // one fetch-and-rebuild per event.
 const GRID_WS_COALESCE_MS = 200;
 
+// Picture fields that neither the Inbox count nor an import folder's count
+// reads. A field that is not here may change them.
+const UNCOUNTED_PICTURE_FIELDS = new Set([
+  "ocr_text",
+  "smart_score",
+  "detections",
+]);
+
 // The close reasons the server gives code 1012 (Service Restart): a library
 // switch, the full-restore barrier, and a socket that fell behind and was not
 // sent an event. uvicorn sends a bare 1012 on every graceful shutdown, so a
@@ -452,10 +460,15 @@ export function useUpdatesSocket({
       const isPictureChange =
         payload?.type === "pictures_changed" ||
         payload?.type === "picture_imported";
+      // An event that names no field may be about any of them.
+      const mayChangeCounts =
+        !payload?.fields?.length ||
+        payload.fields.some((field) => !UNCOUNTED_PICTURE_FIELDS.has(field));
       // An arrival joins the Inbox and a filing (a set is a picture change, a
       // person a character change) takes one out: its counts follow.
       if (
         !isReadOnly.value &&
+        mayChangeCounts &&
         (isPictureChange || payload?.type === "characters_changed")
       ) {
         inboxStore.refreshSoon();
@@ -468,7 +481,9 @@ export function useUpdatesSocket({
       if (isPictureChange) {
         // An arrival from an import folder: the Settings table's counts and
         // the Filter menu's "Imported from" follow.
-        if (!isReadOnly.value) importFoldersStore.refreshSoon();
+        if (!isReadOnly.value && mayChangeCounts) {
+          importFoldersStore.refreshSoon();
+        }
         // LIKENESS_GROUPS reorders the whole grid wholesale, so a targeted op
         // can't reconcile it - keep the existing wsTagUpdate signal that lets the
         // grid re-rank in place. (Imports still flow through the normal path.)

@@ -331,6 +331,42 @@ describe("useUpdatesSocket: the Inbox counts follow arrivals and filings", () =>
     expect(refreshSoon).toHaveBeenCalledTimes(3);
   });
 
+  it("leaves them and the import folders alone while pictures are only read by the models", () => {
+    const inbox = vi.spyOn(useInboxStore(), "refreshSoon");
+    const folders = vi.spyOn(useImportFoldersStore(), "refreshSoon");
+    connect();
+    for (const field of ["ocr_text", "smart_score", "detections"]) {
+      receive({
+        type: "pictures_changed",
+        change_kind: "updated",
+        picture_ids: [7],
+        fields: [field],
+      });
+    }
+    expect(inbox).not.toHaveBeenCalled();
+    expect(folders).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no field", undefined],
+    ["an empty list", []],
+    ["a set membership", ["set_ids"]],
+    ["the pixels, as an undo does", ["orientation", "pixels"]],
+    ["read text and another field", ["ocr_text", "faces"]],
+  ])("re-reads both when a picture event names %s", (_label, fields) => {
+    const inbox = vi.spyOn(useInboxStore(), "refreshSoon");
+    const folders = vi.spyOn(useImportFoldersStore(), "refreshSoon");
+    connect();
+    receive({
+      type: "pictures_changed",
+      change_kind: "updated",
+      picture_ids: [7],
+      fields,
+    });
+    expect(inbox).toHaveBeenCalledTimes(1);
+    expect(folders).toHaveBeenCalledTimes(1);
+  });
+
   it("stays out of a read-only session", async () => {
     const { useInboxStore } = await import("../stores/useInboxStore");
     const refreshSoon = vi.spyOn(useInboxStore(), "refreshSoon");
