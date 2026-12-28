@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from pixlstash.database import DBPriority
-from pixlstash.event_types import EventType
+from pixlstash.event_types import MORE_TO_COME, EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.smart_sets import (
     SmartFilterError,
@@ -258,7 +258,9 @@ class SmartSetRefresher:
         """A vault event: schedule a refresh if pictures may have changed."""
         if event_type not in REFRESH_EVENTS:
             return
-        if isinstance(data, dict) and data.get("source") == SMART_SET_SOURCE:
+        if isinstance(data, dict) and (
+            data.get("source") == SMART_SET_SOURCE or data.get(MORE_TO_COME)
+        ):
             return
         with self._lock:
             if self._closed:

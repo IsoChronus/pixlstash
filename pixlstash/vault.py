@@ -2866,12 +2866,6 @@ class Vault:
             self._notify_worker_ids_processed(TaskType.IMAGE_EMBEDDING, changed)
             return
 
-        if task.type == "WatchFolderImportTask":
-            picture_ids = result.get("imported_picture_ids") or []
-            if picture_ids:
-                self.notify(EventType.CHANGED_PICTURES, picture_ids)
-                self.notify(EventType.PICTURE_IMPORTED, picture_ids)
-
     def _process_pending_character_assignments(self, picture_ids: list[int]) -> Future:
         """Honour deferred face-to-character assignments after face extraction runs.
 

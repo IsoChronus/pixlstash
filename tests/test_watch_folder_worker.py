@@ -12,12 +12,15 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import select
 
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
 from pixlstash.work_planner import WorkPlanner
@@ -25,6 +28,7 @@ from pixlstash.services.library_settings_service import set_caption_sync
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.db_models.picture_stack import PictureStack
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag_prediction import TagPrediction
@@ -37,6 +41,7 @@ from pixlstash.tasks import (
 from pixlstash.tasks.watch_folder_import_task import WatchFolderImportTask
 from pixlstash.utils import caption_file_utils, path_utils, reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from tests.utils import named_pipe
 
 API_PREFIX = "/api/v1"
@@ -1339,9 +1344,10 @@ def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
 def test_two_copies_of_a_new_file_in_one_pass_add_one_picture(
     tmp_path, monkeypatch, caplog
 ):
-    """A pass saves its new pictures after its last file, so the library has
-    none of them while it runs. Wrong if a copy of a file the same pass already
-    took is added as a second picture, or is left in the folder unexplained."""
+    """A pass saves its new pictures in batches, so the library does not have
+    the newest of them while it runs. Wrong if a copy of a file the same pass
+    already took is added as a second picture, or is left in the folder
+    unexplained."""
     watch = tmp_path / "watch"
     watch.mkdir()
     Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "first.png")
@@ -2911,3 +2917,420 @@ def test_delete_after_import_removes_a_file_only_once_its_copy_is_on_disk(
         assert ("removed", source) in events
         assert flushed in events[: events.index(("removed", source))]
         assert not os.path.exists(source)
+
+
+def _offer(server, monkeypatch, watch, **folder):
+    """Scan *watch* twice with the library's own finder, as its planner does.
+    Returns the finder and the import it offers."""
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch", **folder)]
+    finder = server.vault._planner_work_finders[TaskType.WATCH_FOLDERS]
+    monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+    finder._find_task_from_db(rows)
+    task = finder._find_task_from_db(rows)
+    assert task is not None, "the finder offered no file"
+    return finder, task
+
+
+def _write_pictures(watch, names):
+    watch.mkdir()
+    for index, name in enumerate(names):
+        Image.new("RGB", (8, 8), color=(40 * index, 0, 200)).save(watch / name)
+
+
+def _names_by_id(server):
+    return server.vault.db.run_task(
+        lambda session: dict(
+            session.exec(
+                select(Picture.id, Picture.original_file_name).order_by(Picture.id)
+            ).all()
+        )
+    )
+
+
+def _on_import_event(server, listener):
+    """Call *listener* for the events of an import run on this thread. The
+    server's own tasks send theirs from other threads."""
+    own = threading.get_ident()
+
+    def listen(kind, data=None):
+        if threading.get_ident() == own:
+            listener(kind, data)
+
+    server.vault.add_event_listener(listen)
+
+
+@pytest.mark.parametrize(
+    ("first_batch", "file_s", "saves"),
+    [(2, 4, [2, 3, 2]), (200, 4, [3, 3, 1]), (7, 1, [7])],
+    ids=["first-by-number", "first-by-time", "all-in-one"],
+)
+def test_an_import_saves_and_announces_its_pictures_while_it_runs(
+    tmp_path, monkeypatch, first_batch, file_s, saves
+):
+    """The first save comes once enough pictures wait or 10 seconds have passed,
+    each later one 10 seconds after the last save ended. Each file takes *file_s*
+    seconds of a clock the test sets, and each save 20. Wrong if a large folder
+    shows nothing until its last file is copied, if later saves go by number or
+    follow each other without a pause, if a picture is announced before it is
+    saved, twice or not at all, if the message for the whole import does not come
+    once and last, if a folder that fits in one batch is saved or announced in
+    parts, or if the folder for new pictures is read for every file."""
+    watch = tmp_path / "watch"
+    _write_pictures(watch, [f"{index}.png" for index in range(7)])
+    clock = [0]
+    monkeypatch.setattr(
+        watch_folder_import_task, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr(watch_folder_import_task, "_FIRST_BATCH", first_batch)
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 10)
+    saved_before = []
+    announced = []
+    placements = []
+    place = watch_folder_import_task.resolve_placement
+
+    def note_then_place(db):
+        placements.append(db)
+        return place(db)
+
+    monkeypatch.setattr(watch_folder_import_task, "resolve_placement", note_then_place)
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        _, task = _offer(server, monkeypatch, watch)
+        create = ImageUtils.create_picture_from_bytes
+
+        def note_saved_then_create(**kwargs):
+            saved_before.append(len(_names_by_id(server)))
+            clock[0] += file_s
+            return create(**kwargs)
+
+        def note_announced(kind, data):
+            if kind is EventType.PICTURE_IMPORTED:  # the last step of a save
+                clock[0] += 20
+                data = data["ids"]
+            in_library = set(data) <= set(_names_by_id(server))
+            announced.append((kind, sorted(data), in_library))
+
+        monkeypatch.setattr(
+            ImageUtils, "create_picture_from_bytes", note_saved_then_create
+        )
+        _on_import_event(server, note_announced)
+        task.run()
+        server.vault._on_task_completed(task, None)
+        saved = _names_by_id(server)
+
+    assert len(saved) == 7
+    assert saved_before == [
+        sum(saves[:batch]) for batch, size in enumerate(saves) for _ in range(size)
+    ]
+    *batches, whole = announced
+    assert [(kind, len(ids)) for kind, ids, _ in batches] == [
+        (EventType.PICTURE_IMPORTED, size) for size in saves
+    ]
+    assert sorted(sum((ids for _, ids, _ in batches), [])) == sorted(saved)
+    assert whole[:2] == (EventType.CHANGED_PICTURES, sorted(saved))
+    assert all(in_library for _, _, in_library in announced)
+    assert len(placements) == len(saves)
+
+
+def test_smart_sets_are_refreshed_once_when_the_whole_import_is_saved(
+    tmp_path, monkeypatch
+):
+    """A refresh reads the library again for every smart set. Wrong if each batch
+    starts one while the import still runs, or if none follows the last batch."""
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 0)
+    watch = tmp_path / "watch"
+    _write_pictures(watch, ["a.png", "b.png", "c.png"])
+    saved_at_refresh = []
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        _, task = _offer(server, monkeypatch, watch)
+        own = threading.get_ident()
+
+        def note_refresh():
+            if threading.get_ident() == own:
+                saved_at_refresh.append(len(_names_by_id(server)))
+
+        # A new one, with no refresh waiting from the start of the server.
+        server.smart_set_refresher.close()
+        refresher = SmartSetRefresher(server)
+        monkeypatch.setattr(refresher, "_schedule", note_refresh)
+        monkeypatch.setattr(server, "smart_set_refresher", refresher)
+        task.run()
+
+    assert saved_at_refresh == [3]
+
+
+def test_a_save_does_not_read_each_picture_back(tmp_path, monkeypatch):
+    """Wrong if a save selects each of its pictures once more after the commit, or
+    if anything else in it asks more questions the more pictures it holds."""
+    monkeypatch.setattr(watch_folder_import_task, "_FIRST_BATCH", 1)
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 3600)
+    watch = tmp_path / "watch"
+    _write_pictures(watch, [f"{index}.png" for index in range(5)])
+    saves = []
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        db = server.vault.db
+        _, task = _offer(server, monkeypatch, watch)
+        real_run_task = db.run_task
+
+        def note_selects(fn, *args, **kwargs):
+            if fn.__name__ != "insert_pictures":
+                return real_run_task(fn, *args, **kwargs)
+
+            def insert_and_note(session, pictures):
+                writer = threading.get_ident()
+                selects = []
+
+                def note(_conn, _cursor, statement, *_rest):
+                    if threading.get_ident() == writer and "SELECT" in statement:
+                        selects.append(statement)
+
+                saves.append((len(pictures), selects))
+                event.listen(db._engine, "before_cursor_execute", note)
+                try:
+                    return fn(session, pictures)
+                finally:
+                    event.remove(db._engine, "before_cursor_execute", note)
+
+            return real_run_task(insert_and_note, *args, **kwargs)
+
+        monkeypatch.setattr(db, "run_task", note_selects)
+        task.run()
+
+    assert [size for size, _ in saves] == [1, 4]
+    (_, for_one), (_, for_four) = saves
+    assert len(for_one) == len(for_four) > 0, for_four
+
+
+def test_delete_after_import_removes_a_batchs_files_once_that_batch_is_saved(
+    tmp_path, monkeypatch
+):
+    """Wrong if an original goes before its picture is saved, if the originals of
+    saved pictures stay until the last file is copied, where a large folder needs
+    its size twice on the disk, or if a batch is announced before its originals
+    are gone."""
+    watch = Path(os.path.realpath(tmp_path)) / "watch"
+    _write_pictures(watch, ["a.png", "b.png", "c.png"])
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 0)
+    left_before = []
+    left_when_announced = []
+    removed = []
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        _, task = _offer(server, monkeypatch, watch, delete_after_import=True)
+        create = ImageUtils.create_picture_from_bytes
+        remove = watch_folder_import_task._remove_within
+
+        def note_left_then_create(**kwargs):
+            left_before.append(len(list(watch.iterdir())))
+            return create(**kwargs)
+
+        def note_then_remove(file_path, folder, imported):
+            saved = os.path.basename(file_path) in _names_by_id(server).values()
+            removed.append((file_path, saved))
+            remove(file_path, folder, imported)
+
+        monkeypatch.setattr(
+            ImageUtils, "create_picture_from_bytes", note_left_then_create
+        )
+        monkeypatch.setattr(
+            watch_folder_import_task, "_remove_within", note_then_remove
+        )
+        _on_import_event(
+            server,
+            lambda kind, _data: left_when_announced.append(
+                (kind, len(list(watch.iterdir())))
+            ),
+        )
+        task.run()
+
+    assert left_before == [3, 2, 1]
+    assert left_when_announced == [
+        (EventType.PICTURE_IMPORTED, 2),
+        (EventType.PICTURE_IMPORTED, 1),
+        (EventType.PICTURE_IMPORTED, 0),
+        (EventType.CHANGED_PICTURES, 0),
+    ]
+    assert removed == [(path, True) for path in task.candidate_paths]
+    assert not list(watch.iterdir())
+
+
+@pytest.mark.parametrize("taken_out", [False, True])
+def test_a_stack_keeps_the_order_of_its_files_over_several_batches(
+    tmp_path, monkeypatch, taken_out
+):
+    """Files tagged for a stack lead it in the order they were found. Wrong if a
+    later batch goes ahead of an earlier one, or puts back a picture a person
+    took out of the stack in between."""
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 0)
+    watch = tmp_path / "watch"
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        db = server.vault.db
+
+        def add_stack(session):
+            stack = PictureStack(name="run")
+            session.add(stack)
+            session.commit()
+            return stack.id
+
+        stack_id = db.run_task(add_stack)
+        _write_pictures(watch, [f"{name}__stack_{stack_id}.png" for name in "abc"])
+        _, task = _offer(server, monkeypatch, watch)
+        first = []
+
+        def take_the_first_out(session, picture_id):
+            picture = session.get(Picture, picture_id)
+            picture.stack_id = picture.stack_position = None
+            session.commit()
+
+        def listener(kind, data):
+            if kind is EventType.PICTURE_IMPORTED and not first:
+                first.extend(data["ids"])
+                if taken_out:
+                    db.run_task(take_the_first_out, first[0])
+
+        _on_import_event(server, listener)
+        task.run()
+        stacked = db.run_task(
+            lambda session: session.exec(
+                select(Picture.original_file_name)
+                .where(Picture.stack_id == stack_id)
+                .order_by(Picture.stack_position)
+            ).all()
+        )
+
+    assert len(first) == 1, "the first batch was not announced on its own"
+    found = [os.path.basename(path) for path in task.candidate_paths]
+    assert list(stacked) == (found[1:] if taken_out else found)
+
+
+def test_a_failed_save_keeps_the_batches_saved_before_it(tmp_path, monkeypatch):
+    """A disk can fill up in the middle of a large folder. Wrong if that takes
+    back pictures already saved or never announces them, on their own or in the
+    message for the whole import, or if the next import adds them again or leaves
+    out the rest."""
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 0)
+    watch = tmp_path / "watch"
+    _write_pictures(watch, ["a.png", "b.png", "c.png"])
+    announced = {EventType.PICTURE_IMPORTED: [], EventType.CHANGED_PICTURES: []}
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        db = server.vault.db
+        finder, task = _offer(server, monkeypatch, watch)
+        real_run_task = db.run_task
+        inserts = []
+
+        def the_second_save_fails(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                inserts.append(fn)
+                if len(inserts) == 2:
+                    raise sqlite3.OperationalError("test-induced disk I/O error")
+            return real_run_task(fn, *args, **kwargs)
+
+        _on_import_event(
+            server,
+            lambda kind, data: announced[kind].extend(
+                data["ids"] if kind is EventType.PICTURE_IMPORTED else data
+            ),
+        )
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_second_save_fails)
+            with pytest.raises(sqlite3.OperationalError) as failed:
+                task.run()
+        # What the task runner hands the finder for a task that raised.
+        finder.on_task_complete(task, failed.value)
+        kept = _names_by_id(server)
+        assert list(kept.values()) == [os.path.basename(task.candidate_paths[0])]
+        assert list(announced.values()) == [list(kept)] * 2
+
+        _, retry = _offer(server, monkeypatch, watch)
+        assert retry.candidate_paths == task.candidate_paths
+        retry.run()
+        pictures = db.run_task(lambda session: Picture.find(session))
+        copies = [
+            ImageUtils.resolve_picture_path(db.image_root, picture.file_path)
+            for picture in pictures
+        ]
+        assert all(os.path.exists(copy) for copy in copies)
+
+    assert sorted(picture.original_file_name for picture in pictures) == [
+        "a.png",
+        "b.png",
+        "c.png",
+    ]
+    for ids in announced.values():
+        assert sorted(ids) == sorted(picture.id for picture in pictures)
+
+
+def test_a_copy_of_a_file_from_an_earlier_batch_reads_no_library_file(
+    tmp_path, monkeypatch
+):
+    """Wrong if a copy of a file whose picture the same pass already saved makes
+    the import read that picture's library file from start to end, is added as a
+    second picture, or is left out of the progress."""
+    watch = tmp_path / "watch"
+    _write_pictures(watch, ["a.png", "b.png"])
+    for name in ("a.png", "b.png"):
+        shutil.copy2(watch / name, watch / f"copy-of-{name}")
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 0)
+    library_reads = []
+    read_whole = ImageUtils.calculate_full_hash_from_file_path
+
+    def note_then_read(file_path):
+        library_reads.append(file_path)
+        return read_whole(file_path)
+
+    monkeypatch.setattr(
+        ImageUtils, "calculate_full_hash_from_file_path", note_then_read
+    )
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        _, task = _offer(server, monkeypatch, watch)
+        task.run()
+        saved = _names_by_id(server)
+
+    assert len(saved) == 2
+    assert library_reads == []
+    assert task._processed_count == len(task.candidate_paths) == 4
+
+
+def test_a_stop_between_two_batches_saves_what_was_copied_and_offers_the_rest(
+    tmp_path, monkeypatch
+):
+    """The server can be closed in the middle of a large folder. Wrong if a
+    picture already copied is lost or never announced, on its own or in the
+    message for the whole import, or if the next import adds one twice or leaves
+    a file out."""
+    monkeypatch.setattr(watch_folder_import_task, "_SAVE_EVERY_S", 0)
+    watch = tmp_path / "watch"
+    _write_pictures(watch, ["a.png", "b.png", "c.png", "d.png"])
+    announced = {EventType.PICTURE_IMPORTED: [], EventType.CHANGED_PICTURES: []}
+
+    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+        finder, task = _offer(server, monkeypatch, watch)
+
+        def stop_after_the_first_batch(kind, data):
+            if kind is EventType.PICTURE_IMPORTED:
+                task.on_cancel()
+                data = data["ids"]
+            announced[kind].extend(data)
+
+        _on_import_event(server, stop_after_the_first_batch)
+        task.run()
+        finder.on_task_complete(task, None)
+        kept = _names_by_id(server)
+        found = [os.path.basename(path) for path in task.candidate_paths]
+        # The file in hand when the stop came is finished, the next is not begun.
+        assert list(kept.values()) == found[:2]
+        assert list(announced.values()) == [list(kept)] * 2
+
+        _, retry = _offer(server, monkeypatch, watch)
+        assert retry.candidate_paths == task.candidate_paths[2:]
+        retry.run()
+        saved = _names_by_id(server)
+
+    assert sorted(saved.values()) == sorted(found)
+    for ids in announced.values():
+        assert sorted(ids) == sorted(saved)

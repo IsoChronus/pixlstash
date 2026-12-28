@@ -1,5 +1,10 @@
 from enum import auto, Enum
 
+# Set in the data of a PICTURE_IMPORTED that a CHANGED_PICTURES for the same
+# pictures follows once the whole import is done. Work that reads the library
+# again, such as the smart set refresh, waits for that one.
+MORE_TO_COME = "more_to_come"
+
 
 class EventType(Enum):
     CHANGED_PICTURES = auto()

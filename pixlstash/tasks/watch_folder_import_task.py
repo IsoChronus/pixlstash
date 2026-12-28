@@ -1,9 +1,10 @@
 import ctypes
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlmodel import Session, select
 
@@ -16,6 +17,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.deleted_file_log import DeletedFileLog
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.event_types import MORE_TO_COME, EventType
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -53,6 +55,11 @@ from pixlstash.utils.win32_api import win32
 logger = get_logger(__name__)
 
 _CHANGED_SINCE_IMPORT = "it was replaced or changed since the import read it"
+
+# New pictures are first saved once this many wait or this long after the start,
+# then this long after each save ends: an open page refreshes on every save.
+_FIRST_BATCH = 200
+_SAVE_EVERY_S = 10.0
 
 
 def _resolves_within(path: str, folder: str) -> bool:
@@ -169,6 +176,7 @@ class WatchFolderImportTask(BaseTask):
         total_candidates: int,
         last_checked_updates: Optional[dict[int, float]] = None,
         finder=None,
+        vault=None,
     ):
         super().__init__(
             task_type="WatchFolderImportTask",
@@ -183,6 +191,8 @@ class WatchFolderImportTask(BaseTask):
         # paths that failed to import so it can drop them from its seen-paths
         # set and re-discover them on a later scan (transient-failure retry).
         self._finder = finder
+        # Announces each saved batch. A vault opened without a hub passes None.
+        self._vault = vault
         self._last_checked_updates = {
             int(folder_id): float(last_checked)
             for folder_id, last_checked in (last_checked_updates or {}).items()
@@ -193,6 +203,10 @@ class WatchFolderImportTask(BaseTask):
         # New pictures whose files are written into the library and whose rows
         # are not saved yet. Emptied once the rows commit.
         self._unsaved: list[Picture] = []
+        # The pictures this task has saved and announced.
+        self._saved_ids: list[int] = []
+        # The pictures this task put at the front of each stack, first one first.
+        self._stack_leaders: dict[int, list[int]] = {}
 
     def on_cancel(self) -> None:
         self._stop_event.set()
@@ -230,6 +244,9 @@ class WatchFolderImportTask(BaseTask):
             unsaved, self._unsaved = self._unsaved, []
             self._remove_unsaved_copies(unsaved)
             raise
+        finally:
+            if self._vault is not None and self._saved_ids:
+                self._vault.notify(EventType.CHANGED_PICTURES, self._saved_ids)
 
     def _remove_unsaved_copies(self, unsaved: list[Picture]) -> None:
         """Remove the library files and thumbnails of *unsaved*, pictures not saved.
@@ -302,8 +319,8 @@ class WatchFolderImportTask(BaseTask):
         # the file forever.
         failed_paths: list[str] = []
         # Full hashes of this pass's new pictures, to the file each came from.
-        # They are saved after the loop, so the library lookup below cannot
-        # see them.
+        # Asked before the library, which does not have the unsaved ones yet and
+        # reads the file of a saved one to compare it.
         pass_full_shas: dict[str, str] = {}
         # Library-file full hashes the lookup below had to read, stored after
         # the loop so the next scan of a kept file need not read them again.
@@ -318,6 +335,11 @@ class WatchFolderImportTask(BaseTask):
                 plans.append(caption_read_plan(self._db))
             return plans[0]
 
+        # The folder the library's layout gives a new picture. Read once a batch.
+        placements: list[Optional[str]] = []
+
+        changed = []
+        saved_at = time.monotonic()
         for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
                 logger.debug(
@@ -329,6 +351,15 @@ class WatchFolderImportTask(BaseTask):
                     for unreached in self._candidate_files[index:]
                 )
                 break
+            if self._unsaved and (
+                (not changed and len(self._unsaved) >= _FIRST_BATCH)
+                or time.monotonic() - saved_at >= _SAVE_EVERY_S
+            ):
+                changed += self._save_batch(
+                    caption_plan, stack_assignments, delete_paths
+                )
+                placements.clear()
+                saved_at = time.monotonic()
             file_path = candidate.get("file_path")
             if not file_path:
                 continue
@@ -405,6 +436,16 @@ class WatchFolderImportTask(BaseTask):
                     self._processed_count += 1
                     continue
 
+                if full_sha in pass_full_shas:
+                    logger.info(
+                        "Not importing watched file %s: it is a copy of %s, "
+                        "imported in the same pass",
+                        file_path,
+                        pass_full_shas[full_sha],
+                    )
+                    self._processed_count += 1
+                    continue
+
                 candidates = self._db.run_task(
                     import_dedup_service.load_match_candidates_in_session,
                     [(pixel_sha, size_bytes)],
@@ -456,19 +497,13 @@ class WatchFolderImportTask(BaseTask):
                 # removes if this file's import fails.
                 unlisted = None
                 try:
-                    if full_sha in pass_full_shas:
-                        logger.info(
-                            "Not importing watched file %s: it is a copy of %s, "
-                            "imported in the same pass",
-                            file_path,
-                            pass_full_shas[full_sha],
-                        )
-                        continue
                     created_at = ImageUtils.extract_created_at_from_metadata(
                         image_bytes
                     ) or datetime.fromtimestamp(
                         os.fstat(source.fileno()).st_mtime, tz=timezone.utc
                     )
+                    if not placements:
+                        placements.append(resolve_placement(self._db))
                     pic = unlisted = ImageUtils.create_picture_from_bytes(
                         image_root_path=self._db.image_root,
                         image_bytes=image_bytes,
@@ -480,7 +515,7 @@ class WatchFolderImportTask(BaseTask):
                         # the unfiled folder in a laid-out library and nothing at
                         # all in one without a layout. The picture leaves the moment
                         # something files it.
-                        subfolder=resolve_placement(self._db),
+                        subfolder=placements[0],
                     )
                     pic.imported_at = datetime.now(timezone.utc)
                     import_source_folder = candidate.get("import_source_folder")
@@ -549,6 +584,51 @@ class WatchFolderImportTask(BaseTask):
 
         import_dedup_service.save_full_shas(self._db, learned)
 
+        changed += self._save_batch(caption_plan, stack_assignments, delete_paths)
+
+        if self._last_checked_updates:
+
+            def update_last_checked(session: Session, updates: dict[int, float]):
+                folders = session.exec(
+                    select(ImportFolder).where(
+                        ImportFolder.id.in_(list(updates.keys()))
+                    )
+                ).all()
+                for folder in folders:
+                    next_ts = updates.get(int(folder.id))
+                    if next_ts is None:
+                        continue
+                    folder.last_checked = float(next_ts)
+                    session.add(folder)
+                session.commit()
+
+            self._db.run_task(
+                update_last_checked,
+                self._last_checked_updates,
+                priority=DBPriority.IMMEDIATE,
+            )
+
+        if failed_paths and self._finder is not None:
+            self._finder.discard_seen_paths(failed_paths)
+
+        return {
+            "changed_count": len(changed),
+            "changed": changed,
+            "imported_picture_ids": [picture_id for _, picture_id, *_ in changed],
+            "candidate_count": self._total_candidates,
+        }
+
+    def _save_batch(
+        self,
+        caption_plan: Callable[[], CaptionReadPlan],
+        stack_assignments: list[tuple],
+        delete_paths: list[tuple],
+    ) -> list[tuple]:
+        """Save the unsaved pictures, remove their watched files and announce them.
+
+        Empties *stack_assignments* and *delete_paths*, which belong to these
+        pictures. Returns the saved pictures as rows of the result's ``changed``.
+        """
         changed = []
         imported_ids = []
         if self._unsaved:
@@ -577,11 +657,11 @@ class WatchFolderImportTask(BaseTask):
                             sidecar_tags,
                             keep_pending=plan.tagger_adds_to_captions,
                         )
+                # The ids are read after the commit, without a query for each.
+                session.expire_on_commit = False
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []
-                for pic in fresh:
-                    session.refresh(pic)
                 return pictures
 
             inserted = self._db.run_task(
@@ -606,7 +686,22 @@ class WatchFolderImportTask(BaseTask):
                         if stack_id:
                             by_stack.setdefault(stack_id, []).append(pic.id)
                     for stack_id, picture_ids in by_stack.items():
-                        place_at_stack_front(session, stack_id, picture_ids)
+                        # An earlier batch's pictures stay in front, unless they
+                        # have left the stack since.
+                        leaders = self._stack_leaders.get(stack_id, [])
+                        if leaders:
+                            members = set(
+                                session.exec(
+                                    select(Picture.id).where(
+                                        Picture.stack_id == stack_id
+                                    )
+                                ).all()
+                            )
+                            leaders = [
+                                pic_id for pic_id in leaders if pic_id in members
+                            ]
+                        self._stack_leaders[stack_id] = leaders + picture_ids
+                        place_at_stack_front(session, stack_id, leaders + picture_ids)
                     session.commit()
 
                 self._db.run_task(
@@ -649,34 +744,13 @@ class WatchFolderImportTask(BaseTask):
                             exc,
                         )
 
-        if self._last_checked_updates:
+            if self._vault is not None and imported_ids:
+                self._saved_ids += imported_ids
+                self._vault.notify(
+                    EventType.PICTURE_IMPORTED,
+                    {"ids": imported_ids, MORE_TO_COME: True},
+                )
 
-            def update_last_checked(session: Session, updates: dict[int, float]):
-                folders = session.exec(
-                    select(ImportFolder).where(
-                        ImportFolder.id.in_(list(updates.keys()))
-                    )
-                ).all()
-                for folder in folders:
-                    next_ts = updates.get(int(folder.id))
-                    if next_ts is None:
-                        continue
-                    folder.last_checked = float(next_ts)
-                    session.add(folder)
-                session.commit()
-
-            self._db.run_task(
-                update_last_checked,
-                self._last_checked_updates,
-                priority=DBPriority.IMMEDIATE,
-            )
-
-        if failed_paths and self._finder is not None:
-            self._finder.discard_seen_paths(failed_paths)
-
-        return {
-            "changed_count": len(changed),
-            "changed": changed,
-            "imported_picture_ids": imported_ids,
-            "candidate_count": self._total_candidates,
-        }
+        stack_assignments.clear()
+        delete_paths.clear()
+        return changed
