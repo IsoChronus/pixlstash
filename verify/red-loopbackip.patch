@@ -1,0 +1,13 @@
+diff --git a/pixlstash/server.py b/pixlstash/server.py
+index f7b974727..256eb469a 100644
+--- a/pixlstash/server.py
++++ b/pixlstash/server.py
+@@ -247,7 +247,7 @@ def _browser_is_on_this_computer(host: bytes, client: str, server: str) -> bool:
+     """
+     request = {"path": "/", "headers": [(b"host", host)], "server": (server, 80)}
+     name = URL(scope=request).hostname or ""
+-    if name == "localhost" or is_loopback_ip(name):
++    if name == "localhost":
+         return True
+     return client == server and not is_loopback_ip(client)
+ 
