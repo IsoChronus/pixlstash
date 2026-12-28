@@ -41,6 +41,8 @@ import hashlib
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import islice
+from typing import Callable
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
@@ -62,12 +64,14 @@ STRICTNESS = {"loose": 0.35, "normal": SAME_PERSON, "strict": 0.55}
 # faces is clustered on a sample of this many.
 _MOST_LINKED = 5000
 
-# person_clusters' answers, keyed on everything they are computed from, the one
-# used last at the end.
-_PERSON_CLUSTERS: dict[tuple, tuple[list[Cluster], list[int]]] = {}
-# person_cluster_ids' last answers. Kept apart, so that looking at other people
-# in the cluster view cannot push out the groups an open grid is filtered on.
-_PERSON_CLUSTER_IDS: dict[tuple, list[list[int]]] = {}
+# What person_clusters and person_cluster_ids rebuild their last answers from, in
+# arrays of a few bytes per face, keyed on everything it is computed from. First
+# each face's group.
+_PERSON_LABELS: dict[tuple, np.ndarray] = {}
+# Then the picture ids, one cluster after the other, and each cluster's size. Kept
+# apart, so that looking at other people in the cluster view cannot push out the
+# groups an open grid is filtered on.
+_PERSON_CLUSTER_IDS: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
 _PERSON_CLUSTERS_LOCK = threading.Lock()
 
 # A sheet cuts into six panels sharing one source picture; four of a person's
@@ -158,19 +162,22 @@ def cluster_faces(
         ``(clusters, unclustered)``: clusters of two or more, largest first,
         and the picture ids of the faces that matched no one.
     """
-    if len(faces) < 2:
-        return [], [pid for pid, _ in faces]
-    vectors = [vec for _, vec in faces]
-    labels = _labels(vectors, [pid for pid, _ in faces], threshold)
+    return _grouped(faces, _labels(faces, threshold))
+
+
+def _grouped(
+    faces: list[tuple[int, np.ndarray]], labels: np.ndarray
+) -> tuple[list[Cluster], list[int]]:
+    """:func:`cluster_faces`' answer from each face's group in *labels*."""
     groups: dict[int, list[int]] = {}
-    for index, label in enumerate(labels):
-        groups.setdefault(int(label), []).append(index)
+    for index, label in enumerate(labels.tolist()):
+        groups.setdefault(label, []).append(index)
     clusters, unclustered = [], []
     for indices in groups.values():
         if len(indices) == 1:
             unclustered.append(faces[indices[0]][0])
             continue
-        units = _unit([vectors[i] for i in indices])
+        units = _unit([faces[i][1] for i in indices])
         # `centrality` and `centroid` of the units, sharing their steps. Two
         # faces are equally close to their centre but for the last bits, which
         # then order them: the second `_unit` keeps those bits.
@@ -185,14 +192,18 @@ def cluster_faces(
     return clusters, sorted(unclustered)
 
 
-def _labels(vectors: list, picture_ids: list[int], threshold: float) -> np.ndarray:
+def _labels(faces: list[tuple[int, np.ndarray]], threshold: float) -> np.ndarray:
     """Each face's group: average linkage cut at ``1 - threshold``, on a sample
     of ``_MOST_LINKED`` faces past that many (see :func:`cluster_faces`)."""
-    if len(vectors) <= _MOST_LINKED:
+    if len(faces) < 2:
+        return np.zeros(len(faces), dtype=np.int64)
+    vectors = [vec for _, vec in faces]
+    if len(faces) <= _MOST_LINKED:
         return _linked(vectors, threshold)
     # Golden-ratio hashing spreads the sample over the person's pictures, and a
     # face added later moves at most one other face out of it.
-    keys = np.asarray(picture_ids, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    keys = np.array([pid for pid, _ in faces], dtype=np.uint64)
+    keys *= np.uint64(0x9E3779B97F4A7C15)
     sample = np.sort(np.argsort(keys, kind="stable")[:_MOST_LINKED])
     linked = _linked([vectors[i] for i in sample], threshold)
     _, sampled = np.unique(linked, return_inverse=True)
@@ -641,42 +652,37 @@ def _groups_key(faces: list[PersonFace], threshold: float) -> tuple:
     return threshold, digest.digest()
 
 
-def _kept_clusters(
-    faces: list[PersonFace], key: tuple
-) -> tuple[list[Cluster], list[int]]:
-    """:func:`cluster_faces` of *faces*, or what it answered for *key* before.
-    Shared by every caller: not to be changed."""
+def _kept(places: dict, key: tuple, make: Callable):
+    """What *places* holds for *key*, from *make* the first time."""
     with _PERSON_CLUSTERS_LOCK:
-        kept = _PERSON_CLUSTERS.pop(key, None)
+        kept = places.pop(key, None)
         if kept is not None:
-            _PERSON_CLUSTERS[key] = kept
+            places[key] = kept
     if kept is None:
-        kept = cluster_faces([(face.picture_id, face.vector) for face in faces], key[0])
-        for cluster in kept[0]:
-            cluster.centroid.setflags(write=False)
+        kept = make()
         # ponytail: keeps the four keys used last; more if five people's groups are
         # in use at once.
         with _PERSON_CLUSTERS_LOCK:
-            while key not in _PERSON_CLUSTERS and len(_PERSON_CLUSTERS) >= 4:
-                _PERSON_CLUSTERS.pop(next(iter(_PERSON_CLUSTERS)))
-            _PERSON_CLUSTERS[key] = kept
+            while key not in places and len(places) >= 4:
+                places.pop(next(iter(places)))
+            places[key] = kept
     return kept
+
+
+def _small(numbers) -> np.ndarray:
+    """*numbers*, none below zero, in the smallest type that holds them."""
+    return np.array(numbers, np.min_scalar_type(max(numbers, default=0)))
 
 
 def person_clusters(
     faces: list[PersonFace], threshold: float = SAME_PERSON
 ) -> tuple[list[Cluster], list[int]]:
-    """:func:`cluster_faces` of a person's *faces*, kept for the next caller.
-
-    The lists are the caller's own; a centroid is shared and read-only.
-    """
-    # The view asks again for every centre; the linkage is what costs. Keyed on
-    # the faces, so any change to them clusters afresh.
-    clusters, unclustered = _kept_clusters(faces, _groups_key(faces, threshold))
-    return (
-        [Cluster(list(c.members), c.cohesion, c.centroid) for c in clusters],
-        list(unclustered),
-    )
+    """:func:`cluster_faces` of a person's *faces*. Which faces go together, what
+    costs, is kept for the next caller."""
+    pairs = [(face.picture_id, face.vector) for face in faces]
+    key = _groups_key(faces, threshold)
+    labels = _kept(_PERSON_LABELS, key, lambda: _small(_labels(pairs, threshold)))
+    return _grouped(pairs, labels)
 
 
 def person_cluster_ids(
@@ -688,19 +694,17 @@ def person_cluster_ids(
     found = read_person(vault, character_id, model_pack_of(vault))
     if found is None:
         return None
+    faces = found[0]
+
+    def listed() -> tuple[np.ndarray, np.ndarray]:
+        members = [c.members for c in person_clusters(faces, threshold)[0]]
+        ids = [pid for group in members for pid, _ in group]
+        return _small(ids), _small([len(group) for group in members])
+
     # The grid asks once for its count and again for every stream batch.
-    key = _groups_key(found[0], threshold)
-    with _PERSON_CLUSTERS_LOCK:
-        ids = _PERSON_CLUSTER_IDS.get(key)
-    if ids is None:
-        ids = [[pid for pid, _ in c.members] for c in _kept_clusters(found[0], key)[0]]
-        # ponytail: keeps the last four keys, oldest out first; an LRU if several
-        # people's grids are filtered at once.
-        with _PERSON_CLUSTERS_LOCK:
-            while len(_PERSON_CLUSTER_IDS) >= 4:
-                _PERSON_CLUSTER_IDS.pop(next(iter(_PERSON_CLUSTER_IDS)))
-            _PERSON_CLUSTER_IDS[key] = ids
-    return [list(group) for group in ids]
+    ids, sizes = _kept(_PERSON_CLUSTER_IDS, _groups_key(faces, threshold), listed)
+    left = iter(ids.tolist())
+    return [list(islice(left, size)) for size in sizes.tolist()]
 
 
 def _save_in_session(
