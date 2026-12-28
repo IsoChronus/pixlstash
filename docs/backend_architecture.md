@@ -3167,8 +3167,20 @@ and on the reads named in the list below:
   handle never opens the path**, which is only a name and a cache key to it. The
   cached metadata readers are keyed by the handle's own size, times and file
   number. `routes/_helpers.picture_path_for` still answers a path
-  (`Vault.contained_picture_path` for the recipient), only to decide whether
-  something already built from the picture may be sent.
+  (`Vault.contained_picture_path` for the recipient), only to compare a cached
+  file's age with it.
+  **A recipient is sent only cached files built for recipients.** The owner's
+  read follows links the recipient's read refuses, so what the owner's request
+  or the thumbnail task cached is never sent to a recipient. Each recipient
+  request reads and writes the `shared-*` kinds of `DERIVED_MEDIA_KINDS`
+  instead (thumbnail, storyboard, waveform, watermarked and turned render, in
+  `.pixlstash-thumbnails/shared/`), and every one of them was built from a
+  handle of `open_contained_picture`. They work while the picture's drive is
+  away, like the owner's. The anomaly map in memory has the same split in its
+  key. A video copy is made from a handle of `open_contained_picture` when that
+  opens the file, and is then named `<id>-checked.mp4`, the only copy a
+  recipient is sent. A route that caches something new for both needs the same
+  split (`_thumbnails.cache_kind_for`).
 - **Blocklists and reachability verdicts read the raw rows.**
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
@@ -6159,7 +6171,8 @@ this record and needs its own independent adversarial sign-off.
 | Thumbnails | Disk, `<library root>/.pixlstash-thumbnails/`, named by a hash of the picture's stored path | Made by the thumbnail task, or on demand by `GET /pictures/thumbnails/{id}.webp` |
 | Video storyboards | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS` in `image_utils.py`) | Made on demand by `GET /pictures/storyboards/{id}.webp` (tile `i` is the frame on screen at `i / 10` of `frame count / fps` after the first frame, by the frames' own timestamps, so a variable frame rate does not move it; a clip of up to `STORYBOARD_READ_THROUGH_MAX_FRAMES` frames is read straight through, a longer one sought tile by tile with `VideoUtils.frame_at`; see "Multi-frame sampling: videos and animated GIFs"). The file is `{stem}_storyboard-v2.webp`; the retired `{stem}_storyboard.webp` (`RETIRED_DERIVED_MEDIA`) is deleted with the thumbnail and when it moves; deleted and moved with the thumbnail (below) |
 | Video waveforms | Disk, beside the thumbnails (`DERIVED_MEDIA_KINDS`, `_waveform.json`) | Made on demand by `GET /pictures/waveforms/{id}.json`; a silent clip's null answer is cached too |
-| Playable video copies | Disk, `<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4`, plus a `video_copy` row | Made by `POST /pictures/video-copies/{id}` (below); kept for the picture's lifetime; not in backups |
+| What a share link's recipient is sent | Disk, `<library root>/.pixlstash-thumbnails/shared/` (`SHARED_CACHE_DIR`, the `shared-*` kinds of `DERIVED_MEDIA_KINDS`) | Thumbnail, storyboard, waveform, watermarked and turned render, each built from a file the recipient may read ("Stored path containment", §13) |
+| Playable video copies | Disk, `<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4` or `<picture id>-checked.mp4`, plus a `video_copy` row | Made by `POST /pictures/video-copies/{id}` (below); kept for the picture's lifetime; not in backups |
 | Watermarks | In-memory rendered images | Seed-keyed |
 | Quality stats | In-memory (≈60 s TTL) | Used by aggregate endpoints |
 | Anomaly regions | In-memory bounded LRU | Cleared on library switch |
@@ -6171,7 +6184,9 @@ this record and needs its own independent adversarial sign-off.
 **Playable video copies are keyed by picture id, not path** (#2807). A video
 the browser refuses gets an H.264/AAC MP4 made by ffmpeg
 (`ffmpeg_utils.make_playable_copy`: temp file, then `os.replace`). It is named
-by the picture id, so a move needs no carry, and its `video_copy` row (FK
+by the picture id, so a move needs no carry, with `-checked` after the id when
+the original passed the check for a share link's recipient (§13): only that copy
+is sent to one. Its `video_copy` row (FK
 `ON DELETE CASCADE`; the vault runs with `PRAGMA foreign_keys=ON`) holds the
 copy's size, the original's size and mtime when made, the original's
 pixel-frames and the seconds it took. A row whose file is gone, or whose
@@ -6191,7 +6206,7 @@ thumbnail, or, when another picture still names the original,
 `purge_scrapheap_pictures` deletes it alone. Every other path that deletes a picture row (start-up missing-file
 cleanup, removing a reference folder, its scan, a full restore) drops the row
 by cascade and leaves the file, and the start-up
-`_sweep_video_copies` (`maintenance.py`) removes every `<id>.mp4` no row owns
+`_sweep_video_copies` (`maintenance.py`) removes every copy no row owns
 and every unfinished `.copy-tmp-*` file, and nothing else (`VIDEO_COPY_NAME`;
 `DELETE /library/video-copies` uses the same rule). A sweep that fails is
 logged; start-up carries on. Backups skip the folder
@@ -8053,8 +8068,9 @@ worth knowing:
 - The render is disk-cached beside the original as `{stem}_oriented-v2{ext}`, on
   the same validity rule as the watermark cache — the cached file must be at
   least as new as the source, so the next rotate invalidates it by rewriting the
-  original. Reference-folder pictures are rendered per request instead: this
-  library does not write beside the user's own files.
+  original. A share link's recipient has a render of its own in
+  `.pixlstash-thumbnails/shared/`. Reference-folder pictures are rendered per
+  request instead: this library does not write beside the user's own files.
 - **Re-encoding drops PNG text chunks, so they are carried across explicitly.**
   This response is what "Save image as" hands the user, and a saved copy of a
   rotated picture that had quietly lost its `workflow` / `prompt` would be a
