@@ -1,0 +1,10 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1074,7 +1074,6 @@
+             # records some earlier purge's permanently destroyed content, not ours.
+             # Deliberately NOT owned, so a failed removal here can never reach back
+             # and downgrade it.
+-        _set_file_removed(session, raised_ids, True)
+         if new_rows:
+             # One batch. With session.add the ORM reads every new key back, and on
+             # SQLite it then sends one INSERT per row.

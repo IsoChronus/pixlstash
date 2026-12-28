@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1028,7 +1028,7 @@
+     kept_path_shas = {DeletedFileLog.hash_path(path) for path in kept_paths}
+     owned_path_shas: set[str] = set()
+     # Only one group of ledger rows is in memory at a time.
+-    for group in chunked(log_records, _LEDGER_GROUP):
++    for group in [log_records]:
+         logged = _ledger_rows_by_path(
+             session,
+             [record["path_sha"] for record in group if record.get("path_sha")],

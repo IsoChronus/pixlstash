@@ -1,0 +1,14 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 73eb2ec58..3fcb282c8 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1080,8 +1080,7 @@ def purge_rows_in_session(
+             # One batch. With session.add the ORM reads every new key back, and on
+             # SQLite it then sends one INSERT per row.
+             session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
+-    # All of them are in the ledger, so free them before the DELETE needs memory.
+-    log_records.clear()
++        session.commit()
+     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
+     # above: belt-and-braces against anything that could commit between the
+     # two statements in this same session.

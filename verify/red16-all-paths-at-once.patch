@@ -1,0 +1,10 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1479,7 +1479,6 @@
+     for stored in session.exec(
+         select(Picture.file_path)
+         .where(Picture.file_path.is_not(None))
+-        .execution_options(yield_per=1000)
+     ):
+         for path in targets.get(_match_key(stored.replace("\\", "/")), ()):
+             if stored != path:

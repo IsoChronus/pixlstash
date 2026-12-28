@@ -1,0 +1,10 @@
+--- a/pixlstash/services/workflow_ghost_service.py
++++ b/pixlstash/services/workflow_ghost_service.py
+@@ -266,7 +266,6 @@
+             Picture.file_path,
+         )
+         .where(Picture.id.in_(scope))
+-        .execution_options(yield_per=1000)
+     )
+     candidates = []
+     for row in rows:
