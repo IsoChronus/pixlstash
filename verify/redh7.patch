@@ -1,0 +1,12 @@
+--- a/pixlstash/utils/image_processing/ffmpeg_utils.py
++++ b/pixlstash/utils/image_processing/ffmpeg_utils.py
+@@ -636,7 +636,8 @@
+                 source,
+                 exc,
+             )
+-            return None
++            stills.append(np.zeros((height, width, 3), np.uint8))
++            continue
+         expected = width * height * 3
+         if done.returncode != 0 or len(done.stdout) != expected:
+             logger.warning(

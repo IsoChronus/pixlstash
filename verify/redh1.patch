@@ -1,0 +1,12 @@
+--- a/pixlstash/utils/image_processing/video_utils.py
++++ b/pixlstash/utils/image_processing/video_utils.py
+@@ -901,9 +901,6 @@
+             STORYBOARD_TILE_HEIGHT,
+         )
+ 
+-        frames = VideoUtils.tone_mapped(
+-            file_path, frames, handle, max_height=STORYBOARD_TILE_HEIGHT
+-        )
+         images = {}
+         while frames:  # each full-size frame is let go once it is converted
+             moment, frame = frames.popitem()

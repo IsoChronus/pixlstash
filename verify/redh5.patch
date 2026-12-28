@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/ffmpeg_utils.py
++++ b/pixlstash/utils/image_processing/ffmpeg_utils.py
+@@ -666,7 +666,7 @@
+         RuntimeError: ffmpeg failed before the end of the clip.
+     """
+     # One output frame per source frame, whatever the times between them are.
+-    one_for_one = ["-vf", f"{_TONE_MAP},settb=1/25,setpts=N", "-r", "25"]
++    one_for_one = ["-vf", f"{_TONE_MAP}"]
+     size = width * height * 3
+     # A file, not a pipe: nothing reads the messages while the frames are read.
+     with tempfile.TemporaryFile() as messages:

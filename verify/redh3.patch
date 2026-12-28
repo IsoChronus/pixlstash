@@ -1,0 +1,10 @@
+--- a/pixlstash/image_plugins/built-in/extract_frame.py
++++ b/pixlstash/image_plugins/built-in/extract_frame.py
+@@ -100,7 +100,6 @@
+                 source_path,
+             )
+             raise ValueError(f"Could not read the frame at {seconds:.2f}s.")
+-        frame = VideoUtils.tone_mapped(source_path, {moment: frame})[moment]
+         self.report_progress(
+             progress_callback,
+             current=1,

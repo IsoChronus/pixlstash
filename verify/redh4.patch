@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/base.py
++++ b/pixlstash/image_plugins/base.py
+@@ -453,7 +453,7 @@
+         output_ext = ".mp4"
+         processed = 0
+         try:
+-            if ffmpeg_utils.tone_mapped_stills(source_path, [0.0], width, height):
++            if False:
+                 toned = ffmpeg_utils.tone_mapped_frames(source_path, width, height)
+             while True:
+                 frame = cap.read()[1] if toned is None else next(toned, None)

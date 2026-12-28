@@ -1,0 +1,10 @@
+--- a/pixlstash/utils/image_processing/ffmpeg_utils.py
++++ b/pixlstash/utils/image_processing/ffmpeg_utils.py
+@@ -690,7 +690,6 @@
+                     proc.returncode,
+                     messages.read()[-2048:].decode("utf-8", "replace"),
+                 )
+-                raise RuntimeError(f"ffmpeg exited with {proc.returncode}")
+         finally:
+             proc.kill()
+             proc.stdout.close()
