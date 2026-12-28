@@ -1,0 +1,214 @@
+diff --git a/pixlstash/tasks/base_task_finder.py b/pixlstash/tasks/base_task_finder.py
+index 953025603..84d9f3aec 100644
+--- a/pixlstash/tasks/base_task_finder.py
++++ b/pixlstash/tasks/base_task_finder.py
+@@ -163,15 +163,13 @@ class SimpleMissingFinder(BaseTaskFinder, ABC):
+     - ``_batch_size() -> int`` - number of pictures per task.
+     - ``_fetch_candidates(session, limit: int) -> list`` - DB query; called as
+       a bound method so it receives ``session`` as the first argument when
+-      invoked through ``run_immediate_read_task``. It leaves out
+-      ``_suppressed_ids``, the held pictures.
++      invoked through ``run_immediate_read_task``.
+     - ``_create_task(pictures: list)`` - construct and return the task.
+     """
+ 
+     def __init__(self, database):
+         super().__init__()
+         self._db = database
+-        self._suppressed_ids: set[int] = set()
+ 
+     @abstractmethod
+     def _batch_size(self) -> int:
+@@ -194,9 +192,6 @@ class SimpleMissingFinder(BaseTaskFinder, ABC):
+             return None
+         batch = self._batch_size()
+         limit = batch * (max(1, self.max_inflight_tasks()) + 1)
+-        # Built before the read: on a cache miss it stats every held file, which
+-        # on a dropped network share waits for the mount to time out.
+-        self._suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
+         pictures = self._db.run_immediate_read_task(self._fetch_candidates, limit)
+         if not pictures:
+             return None
+diff --git a/pixlstash/tasks/layout_move_finder.py b/pixlstash/tasks/layout_move_finder.py
+index 10878d501..0ae867e4b 100644
+--- a/pixlstash/tasks/layout_move_finder.py
++++ b/pixlstash/tasks/layout_move_finder.py
+@@ -37,7 +37,7 @@ class LayoutMoveFinder(SimpleMissingFinder):
+             session,
+             limit,
+             time.time(),
+-            self._suppressed_ids,
++            self._db.unprocessable_images.active_suppressed_ids(),
+         )
+ 
+     def _create_task(self, pictures: list):
+diff --git a/pixlstash/tasks/missing_colour_shares_finder.py b/pixlstash/tasks/missing_colour_shares_finder.py
+index 7d38f3825..55a344365 100644
+--- a/pixlstash/tasks/missing_colour_shares_finder.py
++++ b/pixlstash/tasks/missing_colour_shares_finder.py
+@@ -28,7 +28,9 @@ class MissingColourSharesFinder(SimpleMissingFinder):
+         return ColourSharesTask.BATCH_SIZE
+ 
+     def _fetch_candidates(self, session, limit: int) -> list:
+-        return self.fetch_missing(session, limit, self._suppressed_ids)
++        return self.fetch_missing(
++            session, limit, self._db.unprocessable_images.active_suppressed_ids()
++        )
+ 
+     @staticmethod
+     def fetch_missing(
+diff --git a/pixlstash/tasks/missing_comfyui_extraction_finder.py b/pixlstash/tasks/missing_comfyui_extraction_finder.py
+index 331aa2bac..a4896d267 100644
+--- a/pixlstash/tasks/missing_comfyui_extraction_finder.py
++++ b/pixlstash/tasks/missing_comfyui_extraction_finder.py
+@@ -63,7 +63,8 @@ class MissingComfyUIExtractionFinder(SimpleMissingFinder):
+         )
+         # A held picture (an unplugged drive) is scanned once it is back, and
+         # must not fill the window ahead of ones that can be scanned now.
+-        stmt = without_ids(stmt, session, self._suppressed_ids, Picture.id)
++        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
++        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
+ 
+     def _create_task(self, pictures: list):
+diff --git a/pixlstash/tasks/missing_drawn_face_finder.py b/pixlstash/tasks/missing_drawn_face_finder.py
+index d6c7f88ce..8d61cd3f9 100644
+--- a/pixlstash/tasks/missing_drawn_face_finder.py
++++ b/pixlstash/tasks/missing_drawn_face_finder.py
+@@ -54,7 +54,9 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
+         )
+ 
+     def _fetch_candidates(self, session, limit: int) -> list:
+-        return self.fetch_missing(session, limit, self._suppressed_ids)
++        return self.fetch_missing(
++            session, limit, self._db.unprocessable_images.active_suppressed_ids()
++        )
+ 
+     @staticmethod
+     def fetch_missing(
+diff --git a/pixlstash/tasks/missing_ocr_finder.py b/pixlstash/tasks/missing_ocr_finder.py
+index c91c8a156..58e16f843 100644
+--- a/pixlstash/tasks/missing_ocr_finder.py
++++ b/pixlstash/tasks/missing_ocr_finder.py
+@@ -60,7 +60,7 @@ class MissingOcrFinder(SimpleMissingFinder, BaseDeferringFinder):
+         pictures = OcrTask.find_unread_pictures(
+             session,
+             limit + len(self._deferred),
+-            self._suppressed_ids,
++            self._db.unprocessable_images.active_suppressed_ids(),
+         )
+         return [pic for pic in pictures if pic.id not in self._deferred]
+ 
+diff --git a/pixlstash/tasks/missing_orientation_finder.py b/pixlstash/tasks/missing_orientation_finder.py
+index f4c8376b8..61d85e677 100644
+--- a/pixlstash/tasks/missing_orientation_finder.py
++++ b/pixlstash/tasks/missing_orientation_finder.py
+@@ -25,7 +25,7 @@ class MissingOrientationFinder(SimpleMissingFinder):
+ 
+     def _fetch_candidates(self, session, limit: int) -> list:
+         return OrientationTask.find_pictures_missing_orientation(
+-            session, limit, self._suppressed_ids
++            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+         )
+ 
+     def _create_task(self, pictures: list):
+diff --git a/pixlstash/tasks/missing_pixel_sha_finder.py b/pixlstash/tasks/missing_pixel_sha_finder.py
+index 9955b947f..a2e9dbc27 100644
+--- a/pixlstash/tasks/missing_pixel_sha_finder.py
++++ b/pixlstash/tasks/missing_pixel_sha_finder.py
+@@ -26,6 +26,12 @@ class MissingPixelShaFinder(SimpleMissingFinder):
+     def _batch_size(self) -> int:
+         return PixelShaTask.BATCH_SIZE
+ 
++    def find_task(self):
++        # Built before the read: on a cache miss it stats every held file, which
++        # on a dropped network share waits for the mount to time out.
++        self._suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
++        return super().find_task()
++
+     def _fetch_candidates(self, session, limit: int) -> list:
+         return PixelShaTask.find_pictures_missing_pixel_sha(
+             session, limit, self._suppressed_ids
+diff --git a/pixlstash/tasks/missing_prompt_match_finder.py b/pixlstash/tasks/missing_prompt_match_finder.py
+index f64c277f0..be6984acf 100644
+--- a/pixlstash/tasks/missing_prompt_match_finder.py
++++ b/pixlstash/tasks/missing_prompt_match_finder.py
+@@ -44,7 +44,8 @@ class MissingPromptMatchFinder(SimpleMissingFinder, BaseDeferringFinder):
+         query = self.candidate_query(limit + len(self._deferred))
+         # A held picture (an unplugged drive) must not fill the window ahead
+         # of ones that can be scored now.
+-        query = without_ids(query, session, self._suppressed_ids, Picture.id)
++        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
++        query = without_ids(query, session, suppressed_ids, Picture.id)
+         pictures = session.exec(query).all()
+         return [pic for pic in pictures if pic.id not in self._deferred]
+ 
+diff --git a/pixlstash/tasks/missing_smart_score_finder.py b/pixlstash/tasks/missing_smart_score_finder.py
+index a0ac5355d..79c93fa70 100644
+--- a/pixlstash/tasks/missing_smart_score_finder.py
++++ b/pixlstash/tasks/missing_smart_score_finder.py
+@@ -30,7 +30,7 @@ class MissingSmartScoreFinder(SimpleMissingFinder):
+ 
+     def _fetch_candidates(self, session, limit: int) -> list:
+         return SmartScoreTask.find_pictures_missing_smart_score(
+-            session, limit, self._suppressed_ids
++            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+         )
+ 
+     def _create_task(self, pictures: list):
+diff --git a/pixlstash/tasks/missing_source_face_likeness_finder.py b/pixlstash/tasks/missing_source_face_likeness_finder.py
+index f5c2a08d3..44ac128f4 100644
+--- a/pixlstash/tasks/missing_source_face_likeness_finder.py
++++ b/pixlstash/tasks/missing_source_face_likeness_finder.py
+@@ -40,7 +40,8 @@ class MissingSourceFaceLikenessCharacterFinder(SimpleMissingFinder):
+         stmt = select(Picture).where(*self.candidate_filter())
+         # A held picture (an unplugged drive) must not fill the window ahead
+         # of ones that can be matched now.
+-        stmt = without_ids(stmt, session, self._suppressed_ids, Picture.id)
++        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
++        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+         return session.exec(stmt.limit(limit)).all()
+ 
+     def _create_task(self, pictures: list):
+diff --git a/pixlstash/tasks/missing_tag_prediction_finder.py b/pixlstash/tasks/missing_tag_prediction_finder.py
+index cdab8b662..f205cde88 100644
+--- a/pixlstash/tasks/missing_tag_prediction_finder.py
++++ b/pixlstash/tasks/missing_tag_prediction_finder.py
+@@ -133,7 +133,9 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
+         return super().find_task()
+ 
+     def _fetch_candidates(self, session: Session, limit: int) -> list:
+-        return self._fetch_missing_predictions(session, limit, self._suppressed_ids)
++        return self._fetch_missing_predictions(
++            session, limit, self._db.unprocessable_images.active_suppressed_ids()
++        )
+ 
+     @staticmethod
+     def _fetch_missing_predictions(
+diff --git a/pixlstash/tasks/missing_text_embedding_finder.py b/pixlstash/tasks/missing_text_embedding_finder.py
+index 4c656a973..02c27e1bd 100644
+--- a/pixlstash/tasks/missing_text_embedding_finder.py
++++ b/pixlstash/tasks/missing_text_embedding_finder.py
+@@ -85,7 +85,8 @@ class MissingTextEmbeddingFinder(SimpleMissingFinder, BaseDeferringFinder):
+             )
+         # A held picture (an unplugged drive) must not fill the window ahead
+         # of ones that can be embedded now.
+-        query = without_ids(query, session, self._suppressed_ids, Picture.id)
++        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
++        query = without_ids(query, session, suppressed_ids, Picture.id)
+         query = query.order_by(Picture.id)
+         query = query.limit(limit + len(self._deferred))
+         return [
+diff --git a/pixlstash/tasks/missing_text_score_finder.py b/pixlstash/tasks/missing_text_score_finder.py
+index e620e9f31..819d14770 100644
+--- a/pixlstash/tasks/missing_text_score_finder.py
++++ b/pixlstash/tasks/missing_text_score_finder.py
+@@ -24,7 +24,7 @@ class MissingTextScoreFinder(SimpleMissingFinder):
+ 
+     def _fetch_candidates(self, session, limit: int) -> list:
+         return TextScoreTask.find_pictures_missing_text_score(
+-            session, limit, self._suppressed_ids
++            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+         )
+ 
+     def _create_task(self, pictures: list):
