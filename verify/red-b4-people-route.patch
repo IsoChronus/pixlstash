@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/workflows.py
++++ b/pixlstash/routes/workflows.py
+@@ -10956,7 +10956,7 @@
+         """``people_who_fit`` for *workflow_id*'s checkpoint; ``None`` for no
+         such workflow. The one read behind the people route and the loader."""
+         figure = read_grid(
+-            hub, server.vault, manual_models=_manual_models, pictures_of=()
++            hub, server.vault, manual_models=_manual_models
+         ).figure(workflow_id)
+         if figure is None:
+             return None
