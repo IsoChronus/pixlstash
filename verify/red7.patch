@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/training_run_folder.py
++++ b/pixlstash/utils/training_run_folder.py
+@@ -280,6 +280,8 @@
+     try:
+         with open(path, "r", encoding="utf-8") as handle:
+             parsed = yaml.load(handle, Loader=loader)
++        if parsed is None:
++            raise yaml.YAMLError("the file is empty")
+     except (OSError, UnicodeDecodeError) as exc:
+         run.config_error = f"could not read {os.path.basename(path)}: {exc}"
+         logger.warning("Could not read ai-toolkit config %s: %s", path, exc)

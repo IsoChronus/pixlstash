@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/service/export_utils.py
++++ b/pixlstash/utils/service/export_utils.py
+@@ -1563,7 +1563,7 @@
+             ).all()
+ 
+         for pic_id, tag in server.vault.db.run_immediate_read_task(read):
+-            if tag and not is_tag_sentinel(tag):
++            if tag:
+                 tags[pic_id] += [part for part in tag.split(", ") if part]
+         return captions, list(tags.values())
+ 

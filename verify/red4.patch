@@ -1,0 +1,10 @@
+--- a/pixlstash/utils/service/export_utils.py
++++ b/pixlstash/utils/service/export_utils.py
+@@ -1559,7 +1559,6 @@
+             return session.exec(
+                 select(Tag.picture_id, Tag.tag)
+                 .where(Tag.picture_id.in_(scope_id_subquery(session, tags)))
+-                .order_by(Tag.id)
+             ).all()
+ 
+         for pic_id, tag in server.vault.db.run_immediate_read_task(read):

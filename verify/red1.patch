@@ -1,0 +1,16 @@
+--- a/pixlstash/utils/training_run_folder.py
++++ b/pixlstash/utils/training_run_folder.py
+@@ -274,12 +274,9 @@
+         )
+         return
+ 
+-    # The run list reads every run's config each time it is asked for, so use the
+-    # much faster C parser. Not every PyYAML is built with it.
+-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+     try:
+         with open(path, "r", encoding="utf-8") as handle:
+-            parsed = yaml.load(handle, Loader=loader)
++            parsed = yaml.safe_load(handle)
+     except (OSError, UnicodeDecodeError) as exc:
+         run.config_error = f"could not read {os.path.basename(path)}: {exc}"
+         logger.warning("Could not read ai-toolkit config %s: %s", path, exc)

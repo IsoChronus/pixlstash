@@ -1,0 +1,66 @@
+--- a/pixlstash/utils/service/export_utils.py
++++ b/pixlstash/utils/service/export_utils.py
+@@ -19,7 +19,7 @@
+ from pixlstash.db_models.face import Face
+ from pixlstash.db_models.picture import Picture, PictureSet
+ from pixlstash.db_models.picture_set import PictureSetMember
+-from pixlstash.db_models.tag import Tag, description_caption_content, is_tag_sentinel
++from pixlstash.db_models.tag import description_caption_content
+ from pixlstash.services.share_service import get_user_watermark_bytes
+ from pixlstash.services.workflow_composition import shown_size
+ from pixlstash.utils.host_open import open_in_file_manager
+@@ -1531,15 +1531,15 @@
+         # like count_training_pictures; cache per set if large sets make the
+         # Train dialog slow to open.
+         pics = ExportUtils._training_rows(server, set_id, character_id)
+-        return ExportUtils._captions_and_tags(server, pics)
++        return ExportUtils._captions_and_tags(pics)
+ 
+     @staticmethod
+     def _training_rows(server, set_id, character_id, clips=False) -> list:
+-        """The dataset's pictures, in id order."""
++        """The dataset's pictures with their tags, in id order."""
+         params = {
+             "only_deleted": False,
+             "picture_ids": [],
+-            "select_fields": Picture.metadata_fields(),
++            "select_fields": Picture.metadata_fields() | {"tags"},
+         }
+         return sorted(
+             ExportUtils._training_pictures(
+@@ -1549,23 +1549,10 @@
+         )
+ 
+     @staticmethod
+-    def _captions_and_tags(server, pics) -> tuple[list[str], list[list[str]]]:
++    def _captions_and_tags(pics) -> tuple[list[str], list[list[str]]]:
+         captions = [description_caption_content(pic.description) for pic in pics]
+-        tags = {pic.id: [] for pic in pics}
+-
+-        def read(session):
+-            # Rows, not Tag objects: a large set has tens of thousands of tags.
+-            # In the order stored; the index alone would give them by name.
+-            return session.exec(
+-                select(Tag.picture_id, Tag.tag)
+-                .where(Tag.picture_id.in_(scope_id_subquery(session, tags)))
+-                .order_by(Tag.id)
+-            ).all()
+-
+-        for pic_id, tag in server.vault.db.run_immediate_read_task(read):
+-            if tag and not is_tag_sentinel(tag):
+-                tags[pic_id] += [part for part in tag.split(", ") if part]
+-        return captions, list(tags.values())
++        tags = [CaptionUtils.build_tag_caption(pic).split(", ") for pic in pics]
++        return captions, [[t for t in row if t] for row in tags]
+ 
+     @staticmethod
+     def training_facts(server, *, set_id=None, character_id=None) -> dict:
+@@ -1592,7 +1579,7 @@
+ 
+         rows = ExportUtils._training_rows(server, set_id, character_id, clips=True)
+         pics = [pic for pic in rows if not VideoUtils.is_video_file(pic.file_path)]
+-        captions, tags = ExportUtils._captions_and_tags(server, pics)
++        captions, tags = ExportUtils._captions_and_tags(pics)
+         ids = [pic.id for pic in pics]
+ 
+         def near_and_others(session):
