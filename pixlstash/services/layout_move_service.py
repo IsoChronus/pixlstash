@@ -29,7 +29,8 @@ something we cannot see.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+import string
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
@@ -58,7 +59,12 @@ from pixlstash.db_models.picture_move import (
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
-from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    THUMBNAIL_EXTENSION,
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.path_utils import (
     may_be_file,
     path_is_within,
@@ -97,6 +103,14 @@ OP_LAYOUT_MOVE = "pictures.layout.move"
 #: is reported and the undo that reverses it should describe something a person
 #: can still hold in their head.
 BATCH_SIZE: int = 200
+
+#: How many moves :func:`drop_left_renders` looks up at once. Each lookup reads
+#: the whole picture table, so more is faster; one lookup for thousands of moves
+#: would hold more memory than the moves themselves need.
+RENDER_DROP_BATCH: int = 100
+
+#: What SQLite's ``lower`` does to a text: only the ASCII letters change.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 @dataclass(frozen=True)
@@ -899,7 +913,7 @@ def pictures_at_renders(
             select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes).where(
                 or_(
                     func.lower(Picture.file_path).in_(
-                        [func.lower(stored) for stored, _, _ in chunk]
+                        [stored.translate(_ASCII_LOWER) for stored, _, _ in chunk]
                     ),
                     Picture.pixel_sha.in_(sorted({key for _, key, _ in chunk})),
                     # A row not hashed yet could hold any file of its size.
@@ -929,6 +943,42 @@ def pictures_at_renders(
         ):
             pictures.add(stored.casefold())
     return pictures
+
+
+def drop_left_renders(
+    session: Session, image_root: Optional[str], moves: Sequence[PlannedMove]
+) -> None:
+    """Delete the renders cached beside the paths that *moves* left.
+
+    Worked through ``RENDER_DROP_BATCH`` moves at a time: each batch reads the
+    whole picture table once, and holds no more than its own share in memory.
+    """
+    for batch in chunked(moves, RENDER_DROP_BATCH):
+        left = [move.old_stored_path or move.source_path for move in batch]
+        pictures = pictures_at_renders(
+            session, image_root, left, [move.stored_path for move in batch]
+        )
+        for path in left:
+            ImageUtils.remove_renders(
+                image_root, path, keep=lambda stored: stored.casefold() in pictures
+            )
+
+
+def _moves_rendered_at(moves: Iterable[PlannedMove], path: str) -> list[PlannedMove]:
+    """The *moves* away from a picture whose cached render may be at *path*.
+
+    Compared caselessly: on Windows and macOS that render holds the name under
+    any spelling of it.
+    """
+    stem, ext = os.path.splitext(path.casefold())
+    pictures = [
+        stem.removesuffix(suffix) + ext
+        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
+        if stem.endswith(suffix)
+    ]
+    if not pictures or not os.path.exists(path):
+        return []
+    return [move for move in moves if move.source_path.casefold() in pictures]
 
 
 def describe_drift(
@@ -1860,7 +1910,10 @@ def restore_location(
             can put it back with :func:`rollback_applied_moves` when anything
             later in its transaction raises. An undo renames the file before the
             transaction commits, and a row left naming a path with no file at it
-            is what ``MissingFilePurgeTask`` deletes a picture over.
+            is what ``MissingFilePurgeTask`` deletes a picture over. The renders
+            cached beside the paths these moves left stay on disk until the
+            caller hands the whole list to :func:`drop_left_renders`. Only a
+            render that holds the name *picture_id* goes back to is dropped here.
 
     Returns:
         Whether the file was actually moved.
@@ -1945,20 +1998,18 @@ def restore_location(
         old_stored_path=picture.file_path,
         sidecars=_sidecar_plan(picture, source, destination, root),
     )
+    rendered = _moves_rendered_at(applied or (), destination)
+    if rendered:
+        # The name is not free until that render goes.
+        drop_left_renders(session, image_root, rendered)
     carried = _move_one_file(move)
     if carried is None:
         return False
     if applied is not None:
         applied.append(move)
     picture.file_path = move.stored_path
-    pictures = pictures_at_renders(
-        session, image_root, [move.old_stored_path or source], [move.stored_path]
-    )
     if not _carry_thumbnail(
-        image_root,
-        move.old_stored_path or source,
-        move.stored_path,
-        lambda stored: stored.casefold() in pictures,
+        image_root, move.old_stored_path or source, move.stored_path
     ):
         picture.thumbnail_width = None
         picture.thumbnail_height = None
