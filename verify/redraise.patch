@@ -1,0 +1,10 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1051,7 +1051,6 @@
+             # row that only restore's missing-file net would catch. Only ever
+             # raise False -> True; never downgrade a genuine permanent deletion
+             # back to "kept".
+-            already_logged.file_removed = True
+             owned_path_shas.add(path_sha)
+         # else: the row was ALREADY file_removed=True before this call - it
+         # records some earlier purge's permanently destroyed content, not ours.

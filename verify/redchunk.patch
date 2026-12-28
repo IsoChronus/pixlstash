@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -908,7 +908,7 @@
+     No constraint makes a path unique in the ledger; the oldest row counts.
+     """
+     rows: dict[str, DeletedFileLog] = {}
+-    for chunk in chunked(path_shas):
++    for chunk in [path_shas]:
+         for row in session.exec(
+             select(DeletedFileLog)
+             .where(DeletedFileLog.path_sha.in_(chunk))

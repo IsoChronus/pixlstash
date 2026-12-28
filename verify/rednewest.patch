@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -912,7 +912,7 @@
+         for row in session.exec(
+             select(DeletedFileLog)
+             .where(DeletedFileLog.path_sha.in_(chunk))
+-            .order_by(DeletedFileLog.id)
++            .order_by(DeletedFileLog.id.desc())
+         ):
+             rows.setdefault(row.path_sha, row)
+     return rows

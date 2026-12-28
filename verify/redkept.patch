@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -2269,7 +2269,7 @@
+                 path_sha,
+             )
+             continue
+-        row = logged.get(path_sha)
++        row = _ledger_rows_by_path(session, [path_sha]).get(path_sha)
+         if row is None or not row.file_removed:
+             continue
+         row.file_removed = False
