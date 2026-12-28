@@ -1,0 +1,22 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -488,8 +488,10 @@
+         if parent == ancestor:
+             break
+         ancestor = parent
++    known = (root_path, ancestor) in inside
++    inside.update(((root_path, folder), (root_path, ancestor)))
+     try:
+-        if (root_path, ancestor) not in inside:
++        if not known:
+             resolve_path_within(root_path, ancestor)
+     except ValueError as exc:
+         logger.error(
+@@ -502,7 +504,6 @@
+             exc,
+         )
+         return False
+-    inside.update(((root_path, folder), (root_path, ancestor)))
+     return True
+ 
+ 

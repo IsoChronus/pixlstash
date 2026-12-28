@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -1109,7 +1109,7 @@
+     destination_path = os.path.join(
+         root.path, *destination.split("/"), os.path.basename(source)
+     )
+-    if not _destination_stays_inside(root.path, destination_path, claimed):
++    if not _destination_stays_inside(root.path, destination_path):
+         return None, "destination_outside_root"
+     # Two pictures of the same name from two folders can render into one. The
+     # claim set catches the pair inside this batch; ``publish_no_clobber``

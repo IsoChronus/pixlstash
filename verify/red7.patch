@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -502,7 +502,7 @@
+             exc,
+         )
+         return False
+-    inside.update(((root_path, folder), (root_path, ancestor)))
++    inside.add((root_path, folder))
+     return True
+ 
+ 
