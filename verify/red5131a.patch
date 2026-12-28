@@ -1,0 +1,13 @@
+diff --git a/electron/src/config.ts b/electron/src/config.ts
+index f91539b0c..0d8c06c19 100644
+--- a/electron/src/config.ts
++++ b/electron/src/config.ts
+@@ -527,7 +527,7 @@ export function setBackendsRoot(dir: string | null): void {
+     return;
+   }
+   mkdirSync(dirname(path), { recursive: true });
+-  writePrivateFileAtomically(path, JSON.stringify({ dir }, null, 2));
++  writeFileSync(path, JSON.stringify({ dir }, null, 2));
+ }
+ 
+ /**
