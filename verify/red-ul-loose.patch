@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -1914,7 +1914,6 @@
+   // A filter under the Random sort can hide the rest of a stack, and nothing
+   // then tells its size. The grid asks to unstack there too.
+   const sizeUnknown =
+-    stackId &&
+     !(item.stackCount ?? item.stack_count) &&
+     !lightboxExpandedStackMembers.value.has(stackId);
+   return sizeUnknown || getLightboxStackCount(item) > 1
