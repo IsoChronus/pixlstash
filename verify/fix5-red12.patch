@@ -1,0 +1,11 @@
+--- a/pixlstash/services/stack_membership.py
++++ b/pixlstash/services/stack_membership.py
+@@ -116,7 +116,7 @@
+             select(Picture.id, Picture.deleted).where(Picture.stack_id.in_(stack_scope))
+         ).all()
+         ids.update(
+-            int(pid) for pid, deleted in members if include_deleted or deleted is False
++            int(pid) for pid, deleted in members
+         )
+ 
+     return sorted(ids)

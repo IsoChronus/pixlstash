@@ -1,0 +1,10 @@
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -410,7 +410,6 @@
+         for m in session.exec(
+             select(PictureSetMember).where(
+                 PictureSetMember.set_id == set_id,
+-                PictureSetMember.picture_id.in_(changed),
+             )
+         ).all()
+     }

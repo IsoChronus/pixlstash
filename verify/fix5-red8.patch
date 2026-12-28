@@ -1,0 +1,10 @@
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -423,7 +423,6 @@
+                     _StackMate,
+                     or_(
+                         _StackMate.id == Picture.id,
+-                        _StackMate.stack_id == Picture.stack_id,
+                     ),
+                 )
+                 .join(

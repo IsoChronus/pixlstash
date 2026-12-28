@@ -1,0 +1,10 @@
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -414,7 +414,6 @@
+             )
+         ).all()
+     }
+-    joining -= held.keys() | set(picture_set.smart.get("removed") or [])
+     if joining and project_ids:
+         joining &= set(
+             session.exec(

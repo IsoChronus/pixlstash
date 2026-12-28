@@ -1,0 +1,11 @@
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -438,7 +438,7 @@
+             ).all()
+         )
+     joining = sorted(joining)
+-    leaving = [pid for pid in leaving if pid in held and held[pid].smart_auto]
++    leaving = [pid for pid in leaving if pid in held]
+     if not joining and not leaving:
+         return []
+     for pid in leaving:
