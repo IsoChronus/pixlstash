@@ -1,0 +1,11 @@
+--- a/electron/src/backend/ServerProcess.ts
++++ b/electron/src/backend/ServerProcess.ts
+@@ -727,7 +727,7 @@
+       } else {
+         // Crashed during startup - fail fast with the captured reason.
+         crashed = true;
+-        await waitForOutput(child, 1000);
++        await waitForOutput(child, 60_000);
+         failStartup?.(startupFailureError(code, signal, tail.text()));
+       }
+     });

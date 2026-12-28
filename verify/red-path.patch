@@ -1,0 +1,10 @@
+--- a/electron/src/backend/pythonFlags.ts
++++ b/electron/src/backend/pythonFlags.ts
+@@ -19,6 +19,5 @@
+  * bundled standard library, so either can keep the runtime from starting.
+  */
+ export function dropUserPythonSetup(env: NodeJS.ProcessEnv): void {
+-  delete env.PYTHONPATH;
+-  delete env.PYTHONHOME;
++  void env;
+ }

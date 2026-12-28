@@ -1,0 +1,10 @@
+--- a/electron/src/main.ts
++++ b/electron/src/main.ts
+@@ -178,7 +178,6 @@
+ );
+ 
+ // Before anything starts Python. A dev run keeps them: see devPythonPath.
+-if (!isDevBackend()) dropUserPythonSetup(process.env);
+ 
+ const manager = new BackendManager();
+ let serverProcess: ServerProcess | null = null;

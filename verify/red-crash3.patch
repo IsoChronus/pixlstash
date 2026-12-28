@@ -1,0 +1,13 @@
+--- a/electron/src/backend/ServerProcess.ts
++++ b/electron/src/backend/ServerProcess.ts
+@@ -741,9 +741,7 @@
+       const keepWaiting = () => upgrading && !this.exited && !this.stopping;
+       // An answer that arrives while the crash's last output is read is too late.
+       await Promise.race([
+-        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting).then(() =>
+-          crashed ? startupCrash : undefined,
+-        ),
++        pollHealth(`${url}/version`, 120_000, healthNonce, serverLogPath(), keepWaiting),
+         startupCrash,
+       ]);
+     } catch (e) {
