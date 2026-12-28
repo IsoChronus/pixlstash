@@ -1,0 +1,108 @@
+--- a/pixlstash/utils/snapshot_compression.py
++++ b/pixlstash/utils/snapshot_compression.py
+@@ -72,11 +72,11 @@
+ 
+ 
+ class SnapshotIncompleteError(RuntimeError):
+-    """A snapshot file that ends before the snapshot does."""
++    """A snapshot file that is damaged or ends before the snapshot does."""
+ 
+     def __init__(self) -> None:
+         super().__init__(
+-            "This snapshot cannot be used: its file is empty or cut short."
++            "This snapshot cannot be used: its file is damaged or cut short."
+         )
+ 
+ 
+@@ -252,11 +252,14 @@
+         dst_sqlite_path: Destination for the plain ``.sqlite`` copy.
+ 
+     Raises:
+-        SnapshotIncompleteError: If the file is empty or cut short.
+-        OSError / zstandard.ZstdError: On read/write/decompression failure.
++        SnapshotIncompleteError: If the file is empty, damaged or cut short.
++        OSError: On read/write failure.
+     """
+     if is_compressed(src_path):
+-        decompress_snapshot(src_path, dst_sqlite_path)
++        try:
++            decompress_snapshot(src_path, dst_sqlite_path)
++        except zstandard.ZstdError as exc:
++            raise SnapshotIncompleteError() from exc
+     else:
+         shutil.copy2(src_path, dst_sqlite_path)
+     _check_is_whole(dst_sqlite_path)
+--- a/pixlstash/services/restore/schema_upgrade.py
++++ b/pixlstash/services/restore/schema_upgrade.py
+@@ -297,7 +297,7 @@
+             Path to the upgraded temp file, or None if the upgrade failed.
+ 
+         Raises:
+-            SnapshotIncompleteError: If the file is empty or cut short, so the
++            SnapshotIncompleteError: If the file is damaged or cut short, so the
+                 person is told why this snapshot cannot be used.
+         """
+         tmp_dir = tempfile.mkdtemp(
+@@ -310,7 +310,9 @@
+                 materialize_snapshot(abs_snapshot, tmp_snapshot)
+         except SnapshotIncompleteError:
+             logger.error(
+-                "RestoreService: snapshot file %s is empty or cut short", abs_snapshot
++                "RestoreService: snapshot file %s is damaged or cut short",
++                abs_snapshot,
++                exc_info=True,
+             )
+             shutil.rmtree(tmp_dir, ignore_errors=True)
+             raise
+--- a/tests/test_restore.py
++++ b/tests/test_restore.py
+@@ -14,6 +14,7 @@
+ from contextlib import closing
+ 
+ import pytest
++import zstandard
+ from sqlalchemy import event, text, update as sa_update
+ from sqlalchemy.engine import Engine
+ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+@@ -6178,7 +6179,7 @@
+ def test_a_restore_that_fails_otherwise_keeps_its_text(server):
+     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+     with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
+-        fh.write(b"not a snapshot")
++        fh.write(zstandard.compress(b"not a database" * 10))
+ 
+     failures = _restore_failure_texts(server)
+     with pytest.raises(RuntimeError):
+@@ -6187,15 +6188,16 @@
+     assert failures == ["Schema upgrade failed; aborting restore."]
+ 
+ 
+-def test_an_empty_snapshot_file_is_refused_and_says_so(server):
+-    """It unpacked without an error, and the empty database that came out was
+-    upgraded and restored as a library with no pictures."""
++@pytest.mark.parametrize("content", [b"", b"not a snapshot"], ids=["empty", "damaged"])
++def test_a_damaged_snapshot_file_is_refused_and_says_so(server, content):
++    """An empty one unpacked without an error, and the empty database that came
++    out was upgraded and restored as a library with no pictures."""
+     _create_file(server, "still_here.jpg")
+     pic = _add_picture(server, filename="still_here.jpg")
+     owner = _owner(server)
+     cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+-    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb"):
+-        pass
++    with open(os.path.join(server.vault.image_root, cp.relative_path), "wb") as fh:
++        fh.write(content)
+     base = f"/api/v1/snapshots/{cp.id}/restore"
+ 
+     answers = [
+@@ -6207,7 +6209,9 @@
+     assert [(r.status_code, r.json()) for r in answers] == [
+         (
+             500,
+-            {"detail": "This snapshot cannot be used: its file is empty or cut short."},
++            {
++                "detail": "This snapshot cannot be used: its file is damaged or cut short."
++            },
+         )
+     ] * 3
+     assert _get_picture(server, pic.id) is not None
