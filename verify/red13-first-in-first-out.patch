@@ -1,0 +1,13 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -610,9 +610,7 @@
+         digest.update(face.vector.tobytes())
+     key = (threshold, digest.digest())
+     with _PERSON_CLUSTERS_LOCK:
+-        kept = _PERSON_CLUSTERS.pop(key, None)
+-        if kept is not None:
+-            _PERSON_CLUSTERS[key] = kept
++        kept = _PERSON_CLUSTERS.get(key)
+     if kept is None:
+         kept = cluster_faces(
+             [(face.picture_id, face.vector) for face in faces], threshold
