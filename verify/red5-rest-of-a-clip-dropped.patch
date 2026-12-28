@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/face_model_refresh_task.py
++++ b/pixlstash/tasks/face_model_refresh_task.py
+@@ -379,7 +379,7 @@
+                 units.append((pic, frame_index, img, inv_scale))
+             while len(units) >= self._DETECT_BATCH_IMAGES:
+                 self._detect_chunk(units[: self._DETECT_BATCH_IMAGES], faces_by_picture)
+-                del units[: self._DETECT_BATCH_IMAGES]
++                units.clear()
+         if units:
+             self._detect_chunk(units, faces_by_picture)
+ 

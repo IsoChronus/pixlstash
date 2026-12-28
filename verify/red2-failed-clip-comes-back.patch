@@ -1,0 +1,14 @@
+--- a/pixlstash/tasks/face_model_refresh_task.py
++++ b/pixlstash/tasks/face_model_refresh_task.py
+@@ -421,10 +421,7 @@
+                 faces_by_picture.pop(pic.id, None)
+             return
+         for (pic, frame_index, img, inv_scale), dets in zip(chunk, detections):
+-            if pic.id not in faces_by_picture:
+-                # Removed by a sibling chunk's failure.
+-                continue
+-            faces_by_picture[pic.id].extend(
++            faces_by_picture.setdefault(pic.id, []).extend(
+                 self._faces_from_detections(pic, frame_index, img, inv_scale, dets)
+             )
+ 

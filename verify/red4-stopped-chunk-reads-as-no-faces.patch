@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/face_model_refresh_task.py
++++ b/pixlstash/tasks/face_model_refresh_task.py
+@@ -397,8 +397,6 @@
+         if self._stop_event.is_set():
+             # A picture with a frame left undetected would read as "no faces"
+             # and lose its rows, so it stays stale like a failed chunk.
+-            for pic, _fi, _img, _inv in chunk:
+-                faces_by_picture.pop(pic.id, None)
+             return
+         images = [img for (_pic, _fi, img, _inv) in chunk]
+         try:
