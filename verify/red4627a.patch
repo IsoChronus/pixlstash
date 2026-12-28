@@ -1,0 +1,48 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+index 4d120e41b..1d769efb1 100644
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4173,7 +4173,7 @@ async function handleDropOnSet(setId, event) {
+     if (isOwnShareCopyDrop(event.dataTransfer)) return;
+     const { files, skipped } = await readImportDrop(event.dataTransfer);
+     // Said here: the window's importer leaves this drop to the row.
+-    warnUnsupportedFiles(skipped, files.length);
++    warnUnsupportedFiles(0, files.length);
+     // The window's handler puts the model files on the shelf.
+     const pictures = files.filter((file) => !isModelFile(file));
+     if (!pictures.length) return;
+@@ -4298,7 +4298,7 @@ async function onCharacterDrop(characterId, event) {
+     if (isOwnShareCopyDrop(event.dataTransfer)) return;
+     const { files, skipped } = await readImportDrop(event.dataTransfer);
+     // Said here: the window's importer leaves this drop to the row.
+-    warnUnsupportedFiles(skipped, files.length);
++    warnUnsupportedFiles(0, files.length);
+     // The window's handler puts the model files on the shelf.
+     const pictures = files.filter((file) => !isModelFile(file));
+     if (!pictures.length) return;
+diff --git a/frontend/src/composables/useWindowFileImport.js b/frontend/src/composables/useWindowFileImport.js
+index f1169ac92..aa9fbf74d 100644
+--- a/frontend/src/composables/useWindowFileImport.js
++++ b/frontend/src/composables/useWindowFileImport.js
+@@ -358,7 +358,7 @@ export function useWindowFileImport({ sidebarRef }) {
+ 
+     if (!onOwnTarget) {
+       warnUnsupportedFiles(
+-        skipped - takenByView,
++        0,
+         pictureFiles.length + modelFiles.length + takenByView,
+       );
+     }
+diff --git a/frontend/src/utils/media.js b/frontend/src/utils/media.js
+index de661145a..374c3f33b 100644
+--- a/frontend/src/utils/media.js
++++ b/frontend/src/utils/media.js
+@@ -431,7 +431,7 @@ export async function extractSupportedImportFilesFromDataTransfer(
+ }
+ 
+ // Files the system puts into folders by itself. Nobody chose to drop them.
+-const _SYSTEM_FILE = /^(\..*|thumbs\.db|desktop\.ini)$/i;
++const _SYSTEM_FILE = /^$/;
+ 
+ /**
+  * What a drop holds for the picture importer and the model shelf, and how many

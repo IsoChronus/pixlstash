@@ -1,0 +1,13 @@
+diff --git a/frontend/src/composables/useWindowFileImport.js b/frontend/src/composables/useWindowFileImport.js
+index f1169ac92..d769eea45 100644
+--- a/frontend/src/composables/useWindowFileImport.js
++++ b/frontend/src/composables/useWindowFileImport.js
+@@ -337,7 +337,7 @@ export function useWindowFileImport({ sidebarRef }) {
+     const modelDropTarget = modelDropTargetOf(event.target);
+     // The Workflows view adds the workflow files of a drop on it.
+     const takenByView = event.target?.closest?.(".wfv")
+-      ? dropped.filter(isWorkflowFile).length
++      ? 0
+       : 0;
+ 
+     // One walk, and it takes the pictures AND the model files: the flat list
