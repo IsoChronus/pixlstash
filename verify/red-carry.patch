@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/image_utils.py
++++ b/pixlstash/utils/image_processing/image_utils.py
+@@ -584,7 +584,7 @@
+         for kind in DERIVED_MEDIA_KINDS:
+             old = ImageUtils.derived_media_path(image_root, old_stored, kind)
+             new = ImageUtils.derived_media_path(image_root, new_stored, kind)
+-            if not old or not new or old == new or not os.path.isfile(old):
++            if kind.startswith("shared-") or not old or not new or old == new or not os.path.isfile(old):
+                 continue
+             try:
+                 os.makedirs(os.path.dirname(new), exist_ok=True)

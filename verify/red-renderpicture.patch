@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_serving.py
++++ b/pixlstash/routes/pictures/_serving.py
+@@ -531,7 +531,7 @@
+             server.vault.image_root,
+             pic.file_path,
+             WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
+-            shared=shared,
++            shared=False,
+         )
+         if not transcoded and wm_cache_path and (apply_wm or needs_transpose):
+             if os.path.isfile(wm_cache_path):

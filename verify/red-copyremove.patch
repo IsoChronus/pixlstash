@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/image_utils.py
++++ b/pixlstash/utils/image_processing/image_utils.py
+@@ -558,7 +558,7 @@
+         start-up sweep removes a copy file that has no row.
+         """
+         freed = 0
+-        for checked in (True, False):
++        for checked in (True,):
+             path = ImageUtils.video_copy_path(image_root, picture_id, checked)
+             try:
+                 size = os.path.getsize(path)

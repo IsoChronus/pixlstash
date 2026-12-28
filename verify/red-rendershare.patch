@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/share.py
++++ b/pixlstash/routes/share.py
+@@ -133,7 +133,7 @@
+                 server.vault.image_root,
+                 pic.file_path,
+                 ORIENTED_CACHE_SUFFIX,
+-                shared=True,
++                shared=False,
+             )
+         if cache_path and os.path.isfile(cache_path):
+             try:

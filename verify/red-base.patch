@@ -1,0 +1,587 @@
+diff --git b/pixlstash/db_models/video_copy.py a/pixlstash/db_models/video_copy.py
+index ed3a559ab..e1534934e 100644
+--- b/pixlstash/db_models/video_copy.py
++++ a/pixlstash/db_models/video_copy.py
+@@ -1,8 +1,7 @@
+ """A playable copy of a video the browser refuses (#2807).
+ 
+ One row per copy, keyed by its picture: the file is
+-``<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4``, or
+-``<picture id>-checked.mp4`` when a share link's recipient may be sent it
++``<library root>/.pixlstash-thumbnails/video-copies/<picture id>.mp4``
+ (``ImageUtils.video_copy_path``). The original's size and modified time when
+ the copy was made say whether it is still fresh; a row whose file is gone or
+ whose original changed counts as no copy. ``pixel_frames / seconds`` of the
+diff --git b/pixlstash/maintenance.py a/pixlstash/maintenance.py
+index 491722201..b0833ca9e 100644
+--- b/pixlstash/maintenance.py
++++ a/pixlstash/maintenance.py
+@@ -135,11 +135,10 @@ class MaintenanceMixin:
+             if not os.path.isdir(folder):
+                 return
+             owned = {
+-                f"{picture_id}{checked}.mp4"
++                f"{picture_id}.mp4"
+                 for picture_id in self.vault.db.run_immediate_read_task(
+                     lambda session: session.exec(select(VideoCopy.picture_id)).all()
+                 )
+-                for checked in ("", "-checked")
+             }
+             leftovers = [
+                 name
+diff --git b/pixlstash/routes/pictures/_anomaly.py a/pixlstash/routes/pictures/_anomaly.py
+index e8f425eb9..63416d073 100644
+--- b/pixlstash/routes/pictures/_anomaly.py
++++ a/pixlstash/routes/pictures/_anomaly.py
+@@ -28,7 +28,6 @@ from pixlstash.tasks.anomaly_region_task import (
+ )
+ from pixlstash.utils.image_processing.orientation import exif_transposed
+ from pixlstash.utils.service.caption_utils import sanitise_tag
+-from pixlstash.utils.service.filter_helpers import is_resource_scoped_request
+ 
+ from PIL import Image, UnidentifiedImageError
+ 
+@@ -36,11 +35,9 @@ from PIL import Image, UnidentifiedImageError
+ logger = get_logger(__name__)
+ 
+ # Bounded in-process LRU cache for computed regions, keyed by
+-# (picture_id, sanitised tag, tagger version, file mtime, whether a share link's
+-# recipient asked). The mtime is there because a rotate rewrites the file in place
+-# and the region turns with it. A recipient has answers of its own, because the
+-# owner's may come from a file the recipient may not read.
+-# A full Grad-CAM pass per request is wasteful; the result is deterministic for a
++# (picture_id, sanitised tag, tagger version, file mtime). The mtime is there
++# because a rotate rewrites the file in place and the region turns with it. A
++# full Grad-CAM pass per request is wasteful; the result is deterministic for a
+ # given picture+tag+model, so it is cheap to memoise. lru_cache does not fit
+ # (the image bytes are not part of the key and are not hashable), so a small
+ # OrderedDict LRU is used instead.
+@@ -167,9 +164,8 @@ def register_routes(router, server):
+         if rel_path is None:
+             raise HTTPException(status_code=404, detail="Picture not found")
+ 
+-        # Opened before the cache is asked: a request that may not read the file
+-        # gets no cached answer either.
+-        shared = is_resource_scoped_request(request)
++        # Opened before the cache is asked: an answer cached from the owner's read
++        # through a link must not reach a request that may not read the file.
+         try:
+             picture_file = open_picture_for(server.vault, request, rel_path)
+         except OSError as exc:
+@@ -182,7 +178,7 @@ def register_routes(router, server):
+         with picture_file:
+             file_mtime_ns = os.fstat(picture_file.fileno()).st_mtime_ns
+             cached = _cache_get(
+-                (pic_id, tag_key, int(service.version()), file_mtime_ns, shared)
++                (pic_id, tag_key, int(service.version()), file_mtime_ns)
+             )
+             if cached is not None:
+                 return {"picture_id": pic_id, "tag": tag_clean, **cached}
+@@ -242,7 +238,5 @@ def register_routes(router, server):
+                 detail=f"Unknown anomaly tag: '{tag_clean}'",
+             )
+ 
+-        _cache_put(
+-            (pic_id, tag_key, result.version, file_mtime_ns, shared), result.region
+-        )
++        _cache_put((pic_id, tag_key, result.version, file_mtime_ns), result.region)
+         return {"picture_id": pic_id, "tag": tag_clean, **result.region}
+diff --git b/pixlstash/routes/pictures/_serving.py a/pixlstash/routes/pictures/_serving.py
+index c95590be7..ff72a083f 100644
+--- b/pixlstash/routes/pictures/_serving.py
++++ a/pixlstash/routes/pictures/_serving.py
+@@ -456,9 +456,8 @@ def register_routes(router, server):
+         #
+         # Disk cache for watermarked images: stored as
+         # {stem}{WATERMARK_CACHE_SUFFIX}{ext}
+-        # next to the original, or in SHARED_CACHE_DIR for a share link's
+-        # recipient. Valid while the cached file is at least as new as the
+-        # source. Served directly via FileResponse so the browser can also
++        # next to the original. Valid while the cached file is at least as new as
++        # the source. Served directly via FileResponse so the browser can also
+         # cache it by ETag.
+         # Never disk-cached: the cache file keeps the original's extension,
+         # and the media type of a cache hit is taken from it.
+@@ -531,7 +530,6 @@ def register_routes(router, server):
+             server.vault.image_root,
+             pic.file_path,
+             WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
+-            shared=shared,
+         )
+         if not transcoded and wm_cache_path and (apply_wm or needs_transpose):
+             if os.path.isfile(wm_cache_path):
+diff --git b/pixlstash/routes/pictures/_thumbnails.py a/pixlstash/routes/pictures/_thumbnails.py
+index 3a292f1e2..2da207222 100644
+--- b/pixlstash/routes/pictures/_thumbnails.py
++++ a/pixlstash/routes/pictures/_thumbnails.py
+@@ -10,7 +10,7 @@ from collections import defaultdict
+ from concurrent.futures import Future, ThreadPoolExecutor
+ from dataclasses import dataclass
+ from datetime import datetime, timezone
+-from typing import BinaryIO, Optional
++from typing import Optional
+ 
+ from PIL import Image
+ from fastapi import (
+@@ -50,7 +50,6 @@ from pixlstash.utils.image_processing.image_utils import (
+ from pixlstash.utils.image_processing.video_utils import VideoUtils
+ 
+ from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
+-from pixlstash.utils.path_utils import LibraryRootsUnavailable
+ from pixlstash.utils.query.predicate_filter import json_id
+ from pixlstash.utils.service.filter_helpers import (
+     fetch_scope_allowed_picture_ids,
+@@ -140,16 +139,6 @@ def _copy_answer(
+     }
+ 
+ 
+-def cache_kind_for(request: Request, kind: str) -> str:
+-    """The ``DERIVED_MEDIA_KINDS`` entry *request* is served and writes.
+-
+-    A share link's recipient has files of its own, all built from what
+-    ``open_picture_for`` opened for a recipient. The owner's may be built from a
+-    file the recipient may not read.
+-    """
+-    return f"shared-{kind}" if is_resource_scoped_request(request) else kind
+-
+-
+ def register_routes(router, server):
+     # Weak values: a picture's lock lives only while a request holds or awaits
+     # it, so the maps do not keep one per picture ever built.
+@@ -300,16 +289,8 @@ def register_routes(router, server):
+         # exactly here. `find_thumbnail` is the read that also brings a
+         # pre-#1164 bitmap home, and may answer a legacy path if that move
+         # failed, so the two are deliberately separate variables.
+-        # A share link's recipient has a thumbnail of its own (`cache_kind_for`).
+-        shared = is_resource_scoped_request(request)
+-        if shared:
+-            thumb_path = ImageUtils.derived_media_path(
+-                vault.image_root, file_path, "shared-thumbnail"
+-            )
+-            existing = thumb_path if os.path.isfile(thumb_path or "") else None
+-        else:
+-            thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
+-            existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
++        thumb_path = ImageUtils.get_thumbnail_path(vault.image_root, file_path)
++        existing = ImageUtils.find_thumbnail(vault.image_root, file_path)
+         if existing:
+             if not discard_stale_thumbnail(id, source_path, existing):
+                 elapsed_ms = (
+@@ -367,14 +348,9 @@ def register_routes(router, server):
+                 if not thumbnail_bytes:
+                     return "encode-failed", None, None
+ 
+-                if shared:
+-                    saved_thumb_path = ImageUtils.write_derived_media_bytes(
+-                        vault.image_root, file_path, "shared-thumbnail", thumbnail_bytes
+-                    )
+-                else:
+-                    saved_thumb_path = ImageUtils.write_thumbnail_bytes(
+-                        vault.image_root, file_path, thumbnail_bytes
+-                    )
++                saved_thumb_path = ImageUtils.write_thumbnail_bytes(
++                    vault.image_root, file_path, thumbnail_bytes
++                )
+                 if saved_thumb_path and os.path.exists(saved_thumb_path):
+                     return "saved", None, saved_thumb_path
+ 
+@@ -465,8 +441,9 @@ def register_routes(router, server):
+         vault = server.vault
+         generation = getattr(server, "library_generation", 0)
+         file_path, source_path = video_file_path(id, request)
+-        kind = cache_kind_for(request, "storyboard")
+-        cached = ImageUtils.derived_media_path(vault.image_root, file_path, kind)
++        cached = ImageUtils.derived_media_path(
++            vault.image_root, file_path, "storyboard"
++        )
+ 
+         def fresh_cache() -> bool:
+             return bool(
+@@ -500,7 +477,7 @@ def register_routes(router, server):
+                 data = ImageUtils.render_storyboard(frames)
+                 if data:
+                     ImageUtils.write_derived_media_bytes(
+-                        vault.image_root, file_path, kind, data
++                        vault.image_root, file_path, "storyboard", data
+                     )
+                 return data
+ 
+@@ -540,8 +517,7 @@ def register_routes(router, server):
+         vault = server.vault
+         generation = getattr(server, "library_generation", 0)
+         file_path, source_path = video_file_path(id, request)
+-        kind = cache_kind_for(request, "waveform")
+-        cached = ImageUtils.derived_media_path(vault.image_root, file_path, kind)
++        cached = ImageUtils.derived_media_path(vault.image_root, file_path, "waveform")
+ 
+         def read_cached() -> Optional[dict]:
+             if not cached or not os.path.isfile(cached):
+@@ -597,7 +573,7 @@ def register_routes(router, server):
+                 ImageUtils.write_derived_media_bytes(
+                     vault.image_root,
+                     file_path,
+-                    kind,
++                    "waveform",
+                     json.dumps(built).encode("utf-8"),
+                 )
+                 return built
+@@ -617,37 +593,28 @@ def register_routes(router, server):
+ 
+     # -- Playable copies of videos the browser refuses (#2807) ---------------
+ 
+-    def fresh_copy(
+-        vault, picture_id: int, source: Optional[str], shared: bool
+-    ) -> Optional[str]:
++    def fresh_copy(vault, picture_id: int, source: Optional[str]) -> Optional[str]:
+         """The copy's path if it is still a copy of *source*, else ``None``.
+ 
+-        A share link's recipient (*shared*) is sent only a copy made from a file
+-        it may read, and removes none. For the owner a row whose file is gone, or
+-        whose original changed size or modified time since, is removed with its
+-        file: it counts as no copy.
++        A row whose file is gone, or whose original changed size or modified
++        time since, is removed with its file: it counts as no copy.
+         """
+         row = vault.db.run_immediate_read_task(
+             lambda session: session.get(VideoCopy, picture_id)
+         )
+         if row is None:
+             return None
++        path = ImageUtils.video_copy_path(vault.image_root, picture_id)
+         try:
+             stat = os.stat(source) if source else None
+         except OSError:
+             stat = None
+-        if stat is not None and (stat.st_size, stat.st_mtime) == (
+-            row.source_bytes,
+-            row.source_mtime,
++        if (
++            stat is not None
++            and os.path.isfile(path)
++            and (stat.st_size, stat.st_mtime) == (row.source_bytes, row.source_mtime)
+         ):
+-            for checked in (True,) if shared else (True, False):
+-                path = ImageUtils.video_copy_path(vault.image_root, picture_id, checked)
+-                # The row's own size: an older version can leave a copy under
+-                # the other name behind.
+-                if os.path.isfile(path) and os.path.getsize(path) == row.bytes:
+-                    return path
+-        if shared:
+-            return None
++            return path
+         logger.info("Video copy of picture %s is stale; removing it", picture_id)
+         delete_copy_rows(vault, [picture_id])
+         ImageUtils.remove_video_copy(vault.image_root, picture_id)
+@@ -684,36 +651,22 @@ def register_routes(router, server):
+             return DEFAULT_COPY_RATE
+         return row.pixel_frames / max(row.seconds, 0.01)
+ 
+-    def open_for_copy(vault, picture_id: int, stored: str) -> tuple[BinaryIO, bool]:
+-        """The original, opened, and whether a share link's recipient may read it."""
+-        try:
+-            return vault.open_contained_picture(stored), True
+-        except (OSError, LibraryRootsUnavailable) as exc:
+-            logger.info(
+-                "The video copy of picture %s is for the owner only: %s",
+-                picture_id,
+-                exc,
+-            )
+-        return open_picture_for(vault, None, stored), False
+-
+-    def make_copy(vault, generation, picture_id, stored, job: _CopyJob) -> None:
++    def make_copy(vault, generation, picture_id, source, job: _CopyJob) -> None:
+         """Run on ``_copy_executor``: make the copy, then record its row."""
+         if generation != getattr(server, "library_generation", 0):
+             raise RuntimeError("The library changed before the copy started.")
+-        dest = None
++        dest = ImageUtils.video_copy_path(vault.image_root, picture_id)
+         try:
+             began = time.monotonic()
+ 
+             def on_start():
+                 job.started = time.monotonic()
+ 
+-            original, checked = open_for_copy(vault, picture_id, stored)
+-            dest = ImageUtils.video_copy_path(vault.image_root, picture_id, checked)
+-            with original:
++            with vault.open_picture(source) as original:
+                 # Read before the copy, so a change made during it reads as stale.
+                 stat = os.fstat(original.fileno())
+                 ffmpeg_utils.make_playable_copy(
+-                    stored, dest, on_start=on_start, handle=original
++                    source, dest, on_start=on_start, handle=original
+                 )
+             row = VideoCopy(
+                 picture_id=picture_id,
+@@ -734,7 +687,7 @@ def register_routes(router, server):
+             logger.warning(
+                 "Playable copy of picture %s (%s -> %s) failed: %s: %s",
+                 picture_id,
+-                stored,
++                source,
+                 dest,
+                 type(exc).__name__,
+                 exc,
+@@ -773,7 +726,7 @@ def register_routes(router, server):
+     def copy_status(
+         picture_id: int, request: Request
+     ) -> tuple[dict, Optional[str], dict]:
+-        """The copy status, plus the stored path and OpenCV facts for "none"."""
++        """The copy status, plus the original's path and OpenCV facts for "none"."""
+         vault = server.vault
+         file_path, source = picture_file_path(picture_id, request)
+         if not VideoUtils.is_video_file(file_path):
+@@ -787,7 +740,7 @@ def register_routes(router, server):
+         answer = job_answer((vault.image_root, picture_id))
+         if answer is not None:
+             return answer, None, {}
+-        if fresh_copy(vault, picture_id, source, is_resource_scoped_request(request)):
++        if fresh_copy(vault, picture_id, source):
+             return _copy_answer("ready"), None, {}
+         try:
+             with open_picture_for(vault, request, file_path) as original:
+@@ -805,7 +758,7 @@ def register_routes(router, server):
+             return _copy_answer("unavailable", detail=detail), None, {}
+         pixel_frames = info.get("pixel_frames")
+         estimate = pixel_frames / copy_rate(vault) if pixel_frames else None
+-        return _copy_answer("none", info, estimate), file_path, info
++        return _copy_answer("none", info, estimate), source, info
+ 
+     @router.get(
+         "/pictures/video-copies/{id}/status",
+@@ -841,7 +794,7 @@ def register_routes(router, server):
+     ):
+         vault = server.vault
+         generation = getattr(server, "library_generation", 0)
+-        status, file_path, info = copy_status(id, request)
++        status, source, info = copy_status(id, request)
+         if status["state"] != "none":
+             return status
+         estimate = status["estimate_seconds"]
+@@ -856,7 +809,7 @@ def register_routes(router, server):
+             else:
+                 job = _CopyJob(info=info, estimate=estimate)
+                 job.future = _copy_executor.submit(
+-                    make_copy, vault, generation, id, file_path, job
++                    make_copy, vault, generation, id, source, job
+                 )
+                 copy_jobs[key] = job
+         return _copy_answer("preparing", job.info, job.estimate, job.remaining())
+@@ -885,8 +838,7 @@ def register_routes(router, server):
+         with copy_jobs_lock:
+             job = copy_jobs.get((vault.image_root, id))
+             preparing = job is not None and not job.future.done()
+-        shared = is_resource_scoped_request(request)
+-        path = None if preparing else fresh_copy(vault, id, source, shared)
++        path = None if preparing else fresh_copy(vault, id, source)
+         if not path:
+             raise HTTPException(status_code=404, detail="No playable copy")
+         return FileResponse(
+diff --git b/pixlstash/routes/share.py a/pixlstash/routes/share.py
+index e14b97b4b..0555ab075 100644
+--- b/pixlstash/routes/share.py
++++ a/pixlstash/routes/share.py
+@@ -123,17 +123,14 @@ def create_router(server) -> APIRouter:
+         )
+ 
+         # Turned with no watermark, the render is the same for every link, so
+-        # a plain link reads and fills the picture route's cache of it for
+-        # recipients, valid while at least as new as the picture. A
+-        # watermarked link renders every time and reads no cache. None for a
+-        # reference-folder picture, which renders per request.
++        # a plain link reads and fills the picture route's cache of it, valid
++        # while at least as new as the picture. A watermarked link renders
++        # every time and reads no cache. None for a reference-folder picture,
++        # which renders per request.
+         cache_path = None
+         if needs_transpose and not (transcoded or apply_wm):
+             cache_path = ImageUtils.render_cache_path(
+-                server.vault.image_root,
+-                pic.file_path,
+-                ORIENTED_CACHE_SUFFIX,
+-                shared=True,
++                server.vault.image_root, pic.file_path, ORIENTED_CACHE_SUFFIX
+             )
+         if cache_path and os.path.isfile(cache_path):
+             try:
+diff --git b/pixlstash/task_runner.py a/pixlstash/task_runner.py
+index 0c6ff37b2..ef7efb36c 100644
+--- b/pixlstash/task_runner.py
++++ a/pixlstash/task_runner.py
+@@ -1,5 +1,4 @@
+ import ctypes
+-import gc
+ import itertools
+ import platform
+ import queue
+@@ -834,11 +833,13 @@ class TaskRunner:
+                     last.filename,
+                     last.lineno,
+                     last.name,
+-                    exc,
++                    # Text, not the exception: a handler that keeps records
++                    # would keep its traceback and the failed batch with it.
++                    str(exc),
+                     (last.line or "").strip(),
+                 )
+             else:
+-                logger.warning("Task %s (%s) failed: %s", task.id, task.type, exc)
++                logger.warning("Task %s (%s) failed: %s", task.id, task.type, str(exc))
+         finally:
+             with self._active_task_lock:
+                 self._active_tasks.pop(thread_ident, None)
+@@ -860,10 +861,18 @@ class TaskRunner:
+                         task.type,
+                         traceback.format_exc(),
+                     )
+-                # Collect Python objects freed during inference (e.g. preloaded
+-                # image dicts) and trim glibc's malloc arena so that resident
+-                # set size drops back towards the true working set.
+-                gc.collect()
++                # Trim glibc's malloc arena so that resident set size drops
++                # back towards the true working set. ctypes lets go of the GIL
++                # for the call.
++                #
++                # No gc.collect() here. A full collection walks every
++                # long-lived object (about half a million on a running server)
++                # while it holds the GIL: about 0.25 s after every task, with
++                # every route waiting. What it found was a few hundred
++                # SQLAlchemy objects in cycles. A task's pictures and tensors
++                # are freed by reference counting when the task lets go of
++                # them, a failed one's too (see the end of this method).
++                # Python's own collector takes the cycles in its own time.
+                 if platform.system().lower().startswith("linux"):
+                     try:
+                         trim = getattr(ctypes.CDLL("libc.so.6"), "malloc_trim", None)
+@@ -896,6 +905,10 @@ class TaskRunner:
+                 elapsed_s,
+             )
+             self._fire_task_complete_callbacks(task, error)
++            # The error's traceback holds this frame, so keeping it is a cycle
++            # that only a garbage collection frees, with the failed batch's
++            # tensors and pictures in the frames below.
++            del error
+ 
+     def _fail_unhandled(self, task: BaseTask, exc: Exception | SystemExit) -> None:
+         """Fail a task the worker could not finish, and keep the worker going.
+diff --git b/pixlstash/utils/image_processing/image_utils.py a/pixlstash/utils/image_processing/image_utils.py
+index 57fc49cc0..217da3ba7 100644
+--- b/pixlstash/utils/image_processing/image_utils.py
++++ a/pixlstash/utils/image_processing/image_utils.py
+@@ -107,10 +107,9 @@ RETIRED_DERIVED_MEDIA = (("_storyboard.webp", THUMBNAIL_DIR_NAME),)
+ #: named by its id, so they are not a derived kind: a move needs no carry. Kept
+ #: out of backups; their ``video_copy`` rows say which are still fresh.
+ VIDEO_COPY_DIR = os.path.join(THUMBNAIL_DIR_NAME, "video-copies")
+-#: A finished copy's file name, "-checked" when it was made from a file a share
+-#: link's recipient may read. Nothing else in the folder is ever deleted as
++#: A finished copy's file name. Nothing else in the folder is ever deleted as
+ #: a copy, so a stray file the owner put there is left alone.
+-VIDEO_COPY_NAME = re.compile(r"^\d+(-checked)?\.mp4$")
++VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
+ # The picture route caches a watermarked or turned render of a picture in the
+ # vault beside its original, as ``{stem}{suffix}{ext}``. A cached render is
+ # valid by mtime alone, so a cache takes a new name whenever what its renders
+@@ -129,22 +128,6 @@ RENDER_CACHE_SUFFIXES = (
+     "_watermarked",
+     "_oriented",
+ )
+-#: What a share link's recipient is served, and nobody else writes: each file
+-#: here was built from a file opened by ``Vault.open_contained_picture``. The
+-#: owner's own files may come from a link the recipient's rule refuses.
+-SHARED_CACHE_DIR = os.path.join(THUMBNAIL_DIR_NAME, "shared")
+-DERIVED_MEDIA_KINDS.update(
+-    {
+-        f"shared-{kind}": (suffix, SHARED_CACHE_DIR)
+-        for kind, suffix in {
+-            "thumbnail": f"_thumb{THUMBNAIL_EXTENSION}",
+-            "storyboard": DERIVED_MEDIA_KINDS["storyboard"][0],
+-            "waveform": DERIVED_MEDIA_KINDS["waveform"][0],
+-            WATERMARK_CACHE_SUFFIX: WATERMARK_CACHE_SUFFIX,
+-            ORIENTED_CACHE_SUFFIX: ORIENTED_CACHE_SUFFIX,
+-        }.items()
+-    }
+-)
+ 
+ 
+ class _PngStreamSkippingLargeText(PngImagePlugin.PngStream):
+@@ -540,15 +523,9 @@ class ImageUtils:
+                 )
+ 
+     @staticmethod
+-    def video_copy_path(image_root: str, picture_id: int, checked: bool) -> str:
+-        """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``).
+-
+-        *checked* names the copy made from a file opened by
+-        ``Vault.open_contained_picture``, the only one a share link's recipient
+-        is sent.
+-        """
+-        name = f"{picture_id}-checked.mp4" if checked else f"{picture_id}.mp4"
+-        return os.path.join(image_root, VIDEO_COPY_DIR, name)
++    def video_copy_path(image_root: str, picture_id: int) -> str:
++        """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
++        return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
+ 
+     @staticmethod
+     def remove_video_copy(image_root: str, picture_id: int) -> int:
+@@ -557,18 +534,16 @@ class ImageUtils:
+         A failure is logged, not raised: the copy is only a cache, and the
+         start-up sweep removes a copy file that has no row.
+         """
+-        freed = 0
+-        for checked in (True, False):
+-            path = ImageUtils.video_copy_path(image_root, picture_id, checked)
+-            try:
+-                size = os.path.getsize(path)
+-                os.remove(path)
+-                freed += size
+-            except FileNotFoundError:
+-                continue
+-            except OSError as exc:
+-                logger.warning("Failed to delete the video copy %s: %s", path, exc)
+-        return freed
++        path = ImageUtils.video_copy_path(image_root, picture_id)
++        try:
++            size = os.path.getsize(path)
++            os.remove(path)
++            return size
++        except FileNotFoundError:
++            return 0
++        except OSError as exc:
++            logger.warning("Failed to delete the video copy %s: %s", path, exc)
++            return 0
+ 
+     @staticmethod
+     def carry_derived_media(
+@@ -755,10 +730,7 @@ class ImageUtils:
+ 
+     @staticmethod
+     def render_cache_path(
+-        image_root: Optional[str],
+-        file_path: Optional[str],
+-        suffix: str,
+-        shared: bool = False,
++        image_root: Optional[str], file_path: Optional[str], suffix: str
+     ) -> Optional[str]:
+         """Where the picture route caches a *suffix* render of *file_path*.
+ 
+@@ -766,8 +738,7 @@ class ImageUtils:
+         ``None`` for a reference-folder picture, whose stored path is absolute:
+         nothing is cached beside it, so a file there with a render's name is
+         the owner's own. ``None`` too for a stored path that leaves
+-        *image_root*. With *shared*, the render for a share link's recipient,
+-        kept in ``SHARED_CACHE_DIR``.
++        *image_root*.
+         """
+         if not image_root or not file_path or os.path.isabs(file_path):
+             return None
+@@ -776,10 +747,6 @@ class ImageUtils:
+         resolved = os.path.normpath(os.path.join(image_root, file_path))
+         if not lexically_within(resolved, (image_root,)):
+             return None
+-        if shared:
+-            return ImageUtils.derived_media_path(
+-                image_root, file_path, f"shared-{suffix}"
+-            )
+         stem, ext = os.path.splitext(resolved)
+         return f"{stem}{suffix}{ext}"
+ 
