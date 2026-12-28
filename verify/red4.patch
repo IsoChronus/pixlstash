@@ -1,0 +1,10 @@
+--- a/pixlstash/utils/system_utils.py
++++ b/pixlstash/utils/system_utils.py
+@@ -575,6 +575,5 @@
+                 continue
+             shutil.rmtree(entry.path)
+         except OSError as exc:
+-            logger.warning("Could not remove temporary data %s: %s", entry.path, exc)
+-            continue
++            raise
+         logger.info("Removed temporary data %s left by an earlier run", entry.path)

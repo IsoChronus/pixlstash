@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/system_utils.py
++++ b/pixlstash/utils/system_utils.py
+@@ -569,7 +569,7 @@
+         if not _TEMP_LEFTOVER_NAME.fullmatch(entry.name):
+             continue
+         try:
+-            if not entry.is_dir(follow_symlinks=False):
++            if not entry.is_dir():
+                 continue
+             if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                 continue

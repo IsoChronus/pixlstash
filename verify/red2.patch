@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/system_utils.py
++++ b/pixlstash/utils/system_utils.py
+@@ -571,8 +571,6 @@
+         try:
+             if not entry.is_dir(follow_symlinks=False):
+                 continue
+-            if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+-                continue
+             shutil.rmtree(entry.path)
+         except OSError as exc:
+             logger.warning("Could not remove temporary data %s: %s", entry.path, exc)

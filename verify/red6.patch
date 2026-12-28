@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/system_utils.py
++++ b/pixlstash/utils/system_utils.py
+@@ -566,7 +566,7 @@
+         return
+     cutoff = time.time() - TEMP_LEFTOVER_MAX_AGE_SECONDS
+     for entry in entries:
+-        if not _TEMP_LEFTOVER_NAME.fullmatch(entry.name):
++        if not entry.name.startswith("pixlstash_"):
+             continue
+         try:
+             if not entry.is_dir(follow_symlinks=False):

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/library_backup_service.py
++++ b/pixlstash/services/library_backup_service.py
+@@ -533,7 +533,7 @@
+         vault_guard.close()
+         raise
+     hub_source, hub_guard = _open_validated_hub_source(hub_path)
+-    scratch = tempfile.mkdtemp(prefix=f"pixlstash_backup_{uuid.uuid4()}_")
++    scratch = tempfile.mkdtemp(prefix="pixlstash_backup_")
+     file_count = 0
+     byte_size = 0
+     picture_count = 0
