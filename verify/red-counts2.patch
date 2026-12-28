@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4008,7 +4008,7 @@
+     }
+   }
+   // The owed pass flashes what this one read before the change.
+-  if (isCurrentRequest() && !owedSidebarCountPass) {
++  if (isCurrentRequest()) {
+     flashCountsNextFetch.value = false;
+   }
+ }
