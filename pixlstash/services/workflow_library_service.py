@@ -19,16 +19,17 @@ from datetime import datetime, timezone
 from math import inf
 from typing import Optional, Sequence
 
-import json
-
-from sqlalchemy import and_, case, func, nullslast, text
+from sqlalchemy import ColumnElement, and_, case, func, nullslast
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Picture, PictureSet, Project
 from pixlstash.services.saved_recipe_service import counts_by_workflow_id
 from pixlstash.services.workflow_composition import shown_size
 from pixlstash.stacking import get_or_create_stack_for_picture
-from pixlstash.utils.query.predicate_filter import filed_as as _filed_as
+from pixlstash.utils.query.predicate_filter import (
+    filed_as as _filed_as,
+    workflow_keys_predicate,
+)
 
 
 @dataclass(frozen=True)
@@ -349,8 +350,27 @@ def variant_activity(
     }
 
 
+def _kept_under(
+    filed: ColumnElement, keys: Optional[Sequence[str]]
+) -> ColumnElement[bool]:
+    """The kept pictures with a *filed* key (:func:`_filed_as`), or only those
+    that name one of *keys*, found through that column's index.
+
+    A picture can name two, its variant and the workflow whose run made it. So
+    a few come back that are filed elsewhere, under that other key.
+    """
+    if keys is None:
+        return and_(filed.is_not(None), Picture.deleted.is_(False))
+    # Not `is_(False)`: the planner would take the index of `deleted`, which
+    # every kept picture is in, before the key's own.
+    return and_(workflow_keys_predicate(keys), Picture.deleted.is_not(True))
+
+
 def variant_cover_candidates(
-    session: Session, per_variant: int, live: Sequence[str] = ()
+    session: Session,
+    per_variant: int,
+    live: Sequence[str] = (),
+    keys: Optional[Sequence[str]] = None,
 ) -> list[CoverCandidate]:
     """The best few kept pictures of every variant, from one window pass.
 
@@ -358,6 +378,7 @@ def variant_cover_candidates(
     than a query per card: the top *n* of a card is always a subset of the
     union of the top *n* of its variants, so one pass over the picture table
     answers the whole grid and the per-card pick is a sort of a handful of rows.
+    *keys* narrows the pass to the pictures that name one of them.
     """
     ordering = (
         nullslast(Picture.score.desc()),
@@ -382,8 +403,7 @@ def variant_cover_candidates(
             Picture.file_path.label("file_path"),
             func.row_number().over(partition_by=filed, order_by=ordering).label("rank"),
         )
-        .where(filed.is_not(None))
-        .where(Picture.deleted.is_(False))
+        .where(_kept_under(filed, keys))
         .subquery()
     )
     rows = session.exec(
@@ -474,7 +494,7 @@ def instance_hashes_for_variants(
 
 
 def variant_model_values(
-    session: Session, live: Sequence[str] = ()
+    session: Session, live: Sequence[str] = (), keys: Optional[Sequence[str]] = None
 ) -> dict[str, dict[str, Counter]]:
     """``{structural_hash: {"checkpoints"|"loras": Counter(value -> pictures)}}``.
 
@@ -482,32 +502,26 @@ def variant_model_values(
     grid's ``comfyui_model`` / ``comfyui_lora`` filters match them
     (``picture.comfyui_models`` / ``comfyui_loras``, the raw widget values),
     so a value served from here filters to the pictures it counted. One
-    grouped read per column over the whole vault; unscoped, and served only to
-    owner routes, like :func:`variant_activity`.
+    grouped read per column over the whole vault, or over the pictures that
+    name one of *keys*; unscoped, and served only to owner routes, like
+    :func:`variant_activity`.
     """
     found: dict[str, dict[str, Counter]] = {}
-    # The key `_filed_as` spells, in SQL: a live run-filed workflow's id,
-    # else the variant.
-    filed = (
-        "CASE WHEN p.run_workflow_id IN (SELECT value FROM json_each(:live)) "
-        "THEN p.run_workflow_id ELSE p.workflow_structural_hash END"
-    )
+    filed = _filed_as(list(live))
     for kind, column in (
-        ("checkpoints", "comfyui_models"),
-        ("loras", "comfyui_loras"),
+        ("checkpoints", Picture.comfyui_models),
+        ("loras", Picture.comfyui_loras),
     ):
-        rows = session.execute(
-            text(
-                f"SELECT {filed} AS filed, j.value, COUNT(*) "
-                # json_each reads its argument before any WHERE can guard it,
-                # so a malformed value is swapped for an empty array in place:
-                # one bad row must not fail the whole grid.
-                f"FROM picture p, json_each(CASE WHEN json_valid(p.{column}) "
-                f"THEN p.{column} ELSE '[]' END) j "
-                f"WHERE p.deleted = 0 AND {filed} IS NOT NULL "
-                "GROUP BY filed, j.value"
-            ),
-            {"live": json.dumps(sorted(live))},
+        # json_each reads its argument before any WHERE can guard it, so a
+        # malformed value is swapped for an empty array in place: one bad row
+        # must not fail the whole grid.
+        used = func.json_each(
+            case((func.json_valid(column) == 1, column), else_="[]")
+        ).table_valued("value", joins_implicitly=True)
+        rows = session.exec(
+            select(filed, used.c.value, func.count())
+            .where(_kept_under(filed, keys))
+            .group_by(filed, used.c.value)
         ).all()
         for structural_hash, value, pictures in rows:
             if isinstance(value, str) and value:
@@ -518,7 +532,10 @@ def variant_model_values(
 
 
 def read_card_grid(
-    vault, cover_depth: int, live: Sequence[str] = ()
+    vault,
+    cover_depth: int,
+    live: Sequence[str] = (),
+    keys: Optional[Sequence[str]] = None,
 ) -> tuple[
     dict[str, VariantActivity],
     list[CoverCandidate],
@@ -530,15 +547,18 @@ def read_card_grid(
     Four statements, one task: the per-variant counts, the cover candidates,
     how many saved recipes each workflow holds (by ``workflow_id``) and the
     checkpoint and LoRA values each variant's pictures used. They share a
-    session because the round trip is the expensive part.
+    session because the round trip is the expensive part. *keys* narrows the
+    covers and the values to the pictures that name one of them; the counts are
+    always every workflow's, because a rank and a name are told against the
+    others'.
     """
 
     def _read(session: Session):
         return (
             variant_activity(session, live),
-            variant_cover_candidates(session, cover_depth, live),
+            variant_cover_candidates(session, cover_depth, live, keys),
             counts_by_workflow_id(session),
-            variant_model_values(session, live),
+            variant_model_values(session, live, keys),
         )
 
     return vault.db.run_immediate_read_task(_read)

@@ -5425,7 +5425,12 @@ is four vault statements in one session (`read_card_grid`: the per-variant
 counts, the cover window, the saved recipes per workflow and the checkpoint and
 LoRA values each variant's kept pictures used, `variant_model_values`) and a
 handful of hub statements beside them, of which `card_index` scans the variant
-table. Everything else is arithmetic over those results. A workflow's `models`
+table. Everything else is arithmetic over those results. A caller that is not
+the grid says whose pictures it shows (`pictures_of`): the counts are still read
+for every workflow, because the rank and the name are the whole grid's, but the
+cover window and the model values read only those workflows' pictures, through
+the indexes on their keys. One opened workflow passes its own id, and a caller
+that takes only names or models passes nothing. A workflow's `models`
 and `loras` are a **set** for the reason the topology row's `assets` was: the
 asset table is keyed per recipe, so a family of 159 character LoRAs names 159
 files, and a LoRA slot is served without a name - which LoRA filled it is the

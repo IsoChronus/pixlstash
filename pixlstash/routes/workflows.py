@@ -5279,12 +5279,18 @@ def create_router(server) -> APIRouter:
     def _read_detail(hub, workflow_id: str) -> WorkflowCardDetail:
         """One workflow opened, for the detail route and for what a write answers.
 
-        The whole grid for one workflow, because its rank is Bayesian: the
-        prior is the library's own mean rating, which cannot be read off one
-        workflow. A write answers with this so the caller sees the workflow it
-        just changed rather than an echo of its own request.
+        Every workflow's counts for one workflow, because its rank is Bayesian:
+        the prior is the library's own mean rating, which cannot be read off
+        one workflow. The covers and the recipe values are its own only. A
+        write answers with this so the caller sees the workflow it just changed
+        rather than an echo of its own request.
         """
-        grid = read_grid(hub, server.vault, manual_models=_manual_models)
+        grid = read_grid(
+            hub,
+            server.vault,
+            manual_models=_manual_models,
+            pictures_of=(workflow_id,),
+        )
         figure = grid.figure(workflow_id)
         if figure is None:
             raise HTTPException(status_code=404, detail="Unknown workflow.")
@@ -9945,7 +9951,12 @@ def create_router(server) -> APIRouter:
             {}
             if body.label
             else _display_names(
-                read_grid(_hub(), server.vault, manual_models=_manual_models).figures
+                read_grid(
+                    _hub(),
+                    server.vault,
+                    manual_models=_manual_models,
+                    pictures_of=(),
+                ).figures
             )
         )
         for graph, group, feeds in plan.submittable:
@@ -10718,7 +10729,9 @@ def create_router(server) -> APIRouter:
         # Named as the grid shows it. A generated name needs the models
         # (`Krea 2: Text to Image`), which `_file_stem`'s fallback has not got.
         shown = _display_names(
-            read_grid(hub, server.vault, manual_models=_manual_models).figures
+            read_grid(
+                hub, server.vault, manual_models=_manual_models, pictures_of=()
+            ).figures
         ).get(workflow.workflow_id)
         return WorkflowExport(
             filename=f"{_file_stem(card, workflow.name or shown)}.json",
@@ -10942,9 +10955,9 @@ def create_router(server) -> APIRouter:
     def _who_fits(hub, workflow_id: str) -> dict | None:
         """``people_who_fit`` for *workflow_id*'s checkpoint; ``None`` for no
         such workflow. The one read behind the people route and the loader."""
-        figure = read_grid(hub, server.vault, manual_models=_manual_models).figure(
-            workflow_id
-        )
+        figure = read_grid(
+            hub, server.vault, manual_models=_manual_models, pictures_of=()
+        ).figure(workflow_id)
         if figure is None:
             return None
         checkpoint = next(iter(_base_model_slots(figure.models)), None)
@@ -13917,7 +13930,9 @@ def create_router(server) -> APIRouter:
         name = stem or "workflow"
         # The source's name as the grid shows it now, generated or typed.
         shown = _display_names(
-            read_grid(hub, server.vault, manual_models=_manual_models).figures
+            read_grid(
+                hub, server.vault, manual_models=_manual_models, pictures_of=()
+            ).figures
         ).get(workflow.workflow_id)
         try:
             return name, store_manual_workflow(
@@ -15731,7 +15746,9 @@ def create_router(server) -> APIRouter:
             )
         if replaced is not None or payload.as_new:
             shown = _display_names(
-                read_grid(hub, server.vault, manual_models=_manual_models).figures
+                read_grid(
+                    hub, server.vault, manual_models=_manual_models, pictures_of=()
+                ).figures
             ).get(workflow_id)
             name, landed = _store_copy(
                 hub,

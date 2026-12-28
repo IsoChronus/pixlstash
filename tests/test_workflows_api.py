@@ -60,6 +60,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 from starlette.websockets import WebSocketDisconnect
+from sqlalchemy import event
 from sqlmodel import delete, select, update
 
 from pixlstash import auth, mcp_server
@@ -712,6 +713,7 @@ def _seed_hub(server) -> None:
         conn.execute("DELETE FROM workflow_recipe_asset")
         conn.execute("DELETE FROM workflow_recipe_graph")
         conn.execute("DELETE FROM workflow_variant")
+        conn.execute("DELETE FROM workflow_variant_family")
         conn.execute("DELETE FROM workflow_slot_mark")
         conn.execute("DELETE FROM workflow_lora_promotion")
         conn.execute("DELETE FROM workflow_file")
@@ -7600,6 +7602,225 @@ def test_one_malformed_value_does_not_fail_the_grid(workflow_env):
         _set_picture_models(
             server, {"busy_one.png": ([], []), "busy_two.png": ([], [])}
         )
+
+
+def _seed_other_workflows(server, names) -> None:
+    """One more workflow per name: a variant of its own and two pictures that
+    ran a checkpoint and a LoRA."""
+    with server.hub.transaction() as conn:
+        for name in names:
+            topology, recipe = _h(f"{name}-topology"), _h(f"{name}-recipe")
+            conn.execute(
+                "INSERT INTO workflow_topology "
+                "(topology_hash, hash_version, node_count, first_seen_at) "
+                "VALUES (?, 'v1', 4, '2026-08-06T00:00:00Z')",
+                (topology,),
+            )
+            conn.execute(
+                "INSERT INTO workflow_topology_core "
+                "(topology_hash, core_hash, core_version, slots, specials, traits) "
+                "VALUES (?, ?, ?, '[]', '', '')",
+                (topology, _h(f"{name}-core"), CORE_RULE_VERSION),
+            )
+            conn.execute(
+                "INSERT INTO workflow_recipe (structural_hash, topology_hash, "
+                "hash_version, node_count, first_seen_at) "
+                "VALUES (?, ?, 'v1', 4, '2026-08-06T00:00:00Z')",
+                (recipe, topology),
+            )
+            conn.execute(
+                "INSERT INTO workflow_variant "
+                "(structural_hash, topology_hash, workflow_key, key_version) "
+                "VALUES (?, ?, ?, ?)",
+                (recipe, topology, _h(f"{name}-card"), WORKFLOW_KEY_VERSION),
+            )
+            conn.execute(
+                "INSERT INTO workflow_variant_family (structural_hash, families) "
+                "VALUES (?, '')",
+                (recipe,),
+            )
+
+    def write(session):
+        for name in names:
+            for which in ("one", "two"):
+                session.add(
+                    Picture(
+                        file_path=f"{name}-{which}.png",
+                        created_at=_stamp("2026-08-06T00:00:00Z"),
+                        score=3,
+                        workflow_structural_hash=_h(f"{name}-recipe"),
+                        workflow_hash_version="v1",
+                        comfyui_models=json.dumps([f"{name}.safetensors"]),
+                        comfyui_loras=json.dumps([f"{name}-lora.safetensors"]),
+                    )
+                )
+        session.commit()
+
+    server.vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+@contextmanager
+def _grid_read_steps(server):
+    """SQLite's steps in the two vault reads that open pictures: the covers'
+    and the model values'. Both sort or group, so every picture is read before
+    the first row comes back, within ``execute``."""
+    steps: dict[str, int] = {}
+    reading: list[str] = []
+
+    def count():
+        steps[reading[-1]] += 1
+        return 0
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        for read, sign in (("covers", "row_number()"), ("values", "json_valid")):
+            if sign in statement.lower():
+                steps.setdefault(read, 0)
+                reading.append(read)
+                driver = conn.connection.driver_connection
+                # Once uncounted: a connection's first run of a statement also
+                # prepares it, and SQLite counts that work as steps.
+                driver.execute(statement, parameters).fetchall()
+                driver.set_progress_handler(count, 1)
+
+    def after(conn, cursor, statement, parameters, context, executemany):
+        conn.connection.driver_connection.set_progress_handler(None, 1)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", before)
+    event.listen(engine, "after_cursor_execute", after)
+    try:
+        yield steps
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+        event.remove(engine, "after_cursor_execute", after)
+
+
+def test_opening_a_workflow_reads_no_other_workflows_covers_or_values(workflow_env):
+    """The covers and model values of the workflow opened are all its answer
+    shows, so 50 others cost those two reads what 5 do."""
+    server, owner = workflow_env.server, workflow_env.owner
+    _set_picture_models(
+        server, {"busy_one.png": (["a.safetensors"], ["b.safetensors"])}
+    )
+    others = [f"other-{number}" for number in range(50)]
+    _seed_other_workflows(server, others[:5])
+    with _grid_read_steps(server) as few:
+        opened = _detail(owner, BUSY_WF)["card"]
+    _seed_other_workflows(server, others[5:])
+    with _grid_read_steps(server) as many:
+        again = _detail(owner, BUSY_WF)["card"]
+
+    assert set(few) == {"covers", "values"}, "a read this counts has changed"
+    assert many == few
+    # ...and the reads that were counted did find something.
+    assert len(opened["covers"]) == workflow_card_service.COVER_DEPTH
+    assert opened["recipe_values"] == {
+        "checkpoints": [{"name": "a.safetensors", "pictures": 1}],
+        "loras": [{"name": "b.safetensors", "pictures": 1}],
+    }
+    assert (again["covers"], again["recipe_values"]) == (
+        opened["covers"],
+        opened["recipe_values"],
+    )
+    # The rank is still weighed against every workflow's rating.
+    assert again["rank"] != opened["rank"]
+
+
+def test_an_opened_workflow_is_the_grids_card(workflow_env):
+    """The detail route reads the covers and model values of one workflow, and
+    must find what the grid finds for it: every kind of workflow, opened."""
+    server, owner = workflow_env.server, workflow_env.owner
+    # Two topologies the owner put in one workflow, one workflow of its own.
+    _seed_other_workflows(server, ["held", "placed", "alone"])
+    held = auto_workflow_id(_h("held-core"), "")
+    manual = create_manual_workflow(
+        server.hub, "Mine", {"1": {"class_type": "SaveImage", "inputs": {}}}, "import"
+    )
+    empty = create_manual_workflow(
+        server.hub, "Empty", {"1": {"class_type": "SaveImage", "inputs": {}}}, "import"
+    )
+    # One card in two workflows: its second variant is of another base model.
+    split = auto_workflow_id(SHARED_CORE, "flux")
+    with server.hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_group (workflow_id, kind, core_hash) "
+            "VALUES (?, 'auto', ?)",
+            (held, _h("held-core")),
+        )
+        conn.execute(
+            "INSERT INTO workflow_group_member (topology_hash, workflow_id) "
+            "VALUES (?, ?)",
+            (_h("placed-topology"), held),
+        )
+        conn.execute(
+            "UPDATE workflow_variant_family SET families = 'flux' "
+            "WHERE structural_hash = ?",
+            (BUSY_RECIPE_B,),
+        )
+        # Saved over, so its own runs file on it whatever their variant.
+        graph = _DOCUMENTS[FORGOTTEN_RECIPE]
+        workflow_versions.append_version(
+            conn, FORGOTTEN_WF, graph, source="chain", first=graph
+        )
+        # A picture of a replaced checkpoint covers only where no other can.
+        conn.execute(
+            "INSERT INTO workflow_model_fix (topology_hash, slot_label, was_norm, "
+            "now_norm, was_name, now_name) VALUES (?, 'test-slot/ckpt_name', ?, "
+            "'new.safetensors', ?, 'new.safetensors')",
+            (BUSY_TOPOLOGY, _SHELF_FILENAME, _SHELF_FILENAME),
+        )
+    _set_picture_models(
+        server,
+        {
+            path: ([f"{path}.safetensors", "shared.safetensors"], [f"{path}-lora.st"])
+            for path, *_ in _SEED_PICTURES
+        },
+    )
+    ids = _picture_ids_by_path(server)
+    comfyui_service._set_run_workflow_id(server, manual, [ids["busy_one.png"]])
+    comfyui_service._set_run_workflow_id(server, FORGOTTEN_WF, [ids["busy_two.png"]])
+
+    grid = _by_key(_cards(owner, "?include_hidden=true&include_one_offs=true"))
+    kinds = {BUSY_WF, split, FORGOTTEN_WF, HIDDEN_WF, BINNED_WF, held, manual, empty}
+    assert kinds <= set(grid)
+    for workflow_id, listed in grid.items():
+        opened = _detail(owner, workflow_id)["card"]
+        # What only an opened workflow answers.
+        for key in ("defaults", "default_recipe", "vram"):
+            opened.pop(key), listed.pop(key)
+        assert opened == listed, workflow_id
+
+    def covers(workflow_id):
+        return {cover["picture_id"] for cover in grid[workflow_id]["covers"]}
+
+    # Each kind held what makes it one, or its equality above says nothing.
+    assert covers(manual) == {ids["busy_one.png"]}
+    assert ids["busy_two.png"] in covers(FORGOTTEN_WF)
+    assert covers(held) == {
+        ids[f"{name}-{which}.png"]
+        for name in ("held", "placed")
+        for which in ("one", "two")
+    } - {ids["held-one.png"]}
+    assert not covers(BINNED_WF) and not covers(empty)
+    assert any(cover["superseded"] for cover in grid[BUSY_WF]["covers"])
+
+
+def test_a_read_that_needs_only_a_name_or_a_model_opens_no_picture(exportable):
+    """An export is named as the grid names its workflow and the people route
+    reads the checkpoint's family: neither shows a cover or a model value, so
+    neither reads more of them on a bigger library."""
+
+    def steps_of(route):
+        with _grid_read_steps(exportable.server) as steps:
+            r = exportable.owner.get(f"{API}/workflows/{RUN_WF}/{route}")
+        assert r.status_code == 200, r.text
+        assert set(steps) == {"covers", "values"}, "a read this counts has changed"
+        return steps
+
+    routes = ("export", "people")
+    few = {route: steps_of(route) for route in routes}
+    _seed_other_workflows(exportable.server, [f"other-{n}" for n in range(20)])
+    assert {route: steps_of(route) for route in routes} == few
 
 
 def test_a_card_adds_up_every_variants_kept_pictures_and_ratings(workflow_env):

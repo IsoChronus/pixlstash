@@ -378,6 +378,16 @@ class Grid:
         return next((f for f in self.figures if f.workflow_id == workflow_id), None)
 
 
+def _variants_of(workflow: Workflow, base: Optional[Card]) -> list[str]:
+    """The variants a workflow's entry names, its *base* card's first."""
+    # A manual workflow's pictures are filed under its own id (the vault
+    # reads group by it, `workflow_library_service._filed_as`), so that id
+    # is the one key its counts, covers and values are read under.
+    if base is not None and base.manual:
+        return [workflow.workflow_id]
+    return list(dict.fromkeys([*(base.variants if base else ()), *workflow.variants]))
+
+
 def _figures(
     workflows: list[Workflow],
     cards: list[Card],
@@ -407,16 +417,7 @@ def _figures(
         members = [by_key[key] for key in workflow.cards if key in by_key]
         base = by_key.get(workflow.base_card or "")
         head = base or members[0]
-        # A manual workflow's pictures are filed under its own id (the vault
-        # reads group by it, `workflow_library_service._filed_as`), so that id
-        # is the one key its counts, covers and values are read under.
-        variants = (
-            [workflow.workflow_id]
-            if base is not None and base.manual
-            else list(
-                dict.fromkeys([*(base.variants if base else ()), *workflow.variants])
-            )
-        )
+        variants = _variants_of(workflow, base)
         files = [card.file_name for card in [head, *members] if card.file_name]
         card = replace(
             head,
@@ -559,6 +560,7 @@ def read_grid(
     include_hidden: bool = False,
     include_one_offs: bool = False,
     manual_models=None,
+    pictures_of: Optional[Collection[str]] = None,
 ) -> Grid:
     """Everything ``GET /workflows`` answers: one entry per workflow.
 
@@ -577,14 +579,30 @@ def read_grid(
     unticked *Hide one-offs* (F7). They widen what is DRAWN; ``hidden`` and
     ``one_offs`` are counted either way, so the panel can label its own
     checkboxes with the number it is letting in.
+
+    *pictures_of* is the ids of the workflows whose covers and recipe values
+    the caller shows, every workflow's by default. Those of the others are not
+    filled in; their counts, rank, name and models always are.
     """
     cards = card_index(hub)
     library_uuid = getattr(vault, "library_uuid", None)
     counts = read_variant_picture_counts(vault) if library_uuid else None
     workflows = workflow_index(hub, counts, cards, library_uuid=library_uuid)
     run_filed = run_filed_workflow_ids(hub)
+    keys = None
+    if pictures_of is not None:
+        by_key = {card.workflow_key: card for card in cards}
+        keys = [
+            key
+            for workflow in workflows
+            if workflow.workflow_id in pictures_of
+            for key in (
+                *_variants_of(workflow, by_key.get(workflow.base_card or "")),
+                *picture_keys(workflow, run_filed),
+            )
+        ]
     activity, candidates, saved_recipes, model_values = read_card_grid(
-        vault, COVER_DEPTH, run_filed
+        vault, COVER_DEPTH, run_filed, keys
     )
     figures = _figures(
         workflows,
