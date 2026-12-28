@@ -1,0 +1,21 @@
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -1590,11 +1590,14 @@
+         const followGrid = () => {
+           if (allGridImages.value === bgGrid) return;
+           bgGrid = allGridImages.value;
+-          const unfilled = (row) => row?.id == null;
+           const grid = toRaw(bgGrid);
+-          bgOff = grid.findIndex(unfilled);
+-          lastBatchStart = grid.findLastIndex(unfilled) + 1;
+-          if (bgOff < 0) bgOff = lastBatchStart;
++          const loaded = (i) => grid[i]?.id != null;
++          while (bgOff > 0 && !loaded(bgOff - 1)) bgOff -= 1;
++          while (bgOff < grid.length && loaded(bgOff)) bgOff += 1;
++          lastBatchStart = grid.length;
++          while (lastBatchStart > bgOff && loaded(lastBatchStart - 1)) {
++            lastBatchStart -= 1;
++          }
+         };
+         for (followGrid(); bgOff < lastBatchStart; followGrid()) {
+           if (fetchAllGridImages.lastRequestId !== requestId) return;

@@ -1,0 +1,10 @@
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -1593,7 +1593,6 @@
+           const unfilled = (row) => row?.id == null;
+           const grid = toRaw(bgGrid);
+           bgOff = grid.findIndex(unfilled);
+-          lastBatchStart = grid.findLastIndex(unfilled) + 1;
+           if (bgOff < 0) bgOff = lastBatchStart;
+         };
+         for (followGrid(); bgOff < lastBatchStart; followGrid()) {

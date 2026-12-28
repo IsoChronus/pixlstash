@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -6257,7 +6257,7 @@
+   try {
+     // A view opened meanwhile keeps its cards and its selection. It is read
+     // again in place, since it may lack the restored pictures.
+-    const stillOpen = currentViewKey() === view;
++    const stillOpen = false;
+     if (stillOpen) {
+       allGridImages.value = [];
+       selectedImageIds.value = [];

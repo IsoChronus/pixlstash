@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -6266,7 +6266,7 @@
+       updateVisibleThumbnails();
+     }
+     emit("refresh-sidebar");
+-    fetchAllGridImages({ force: true, preserveScroll: !stillOpen }).then(() => {
++    fetchAllGridImages({ preserveScroll: !stillOpen }).then(() => {
+       updateVisibleThumbnails();
+     });
+   } catch (e) {
