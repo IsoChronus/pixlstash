@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/image_utils.py
++++ b/pixlstash/utils/image_processing/image_utils.py
+@@ -1873,8 +1873,6 @@
+             # A search calls this several times per picture.
+             norm_a = np.sqrt(arr_a.dot(arr_a))
+             norm_b = np.sqrt(arr_b.dot(arr_b))
+-            if norm_a == 0 or norm_b == 0:
+-                return 0.0
+             return float(dot / (norm_a * norm_b))
+         except Exception as e:
+             logger.warning(f"cosine_similarity error: {e}")

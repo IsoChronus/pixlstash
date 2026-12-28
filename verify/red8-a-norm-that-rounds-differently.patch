@@ -1,0 +1,13 @@
+--- a/pixlstash/utils/image_processing/image_utils.py
++++ b/pixlstash/utils/image_processing/image_utils.py
+@@ -1871,8 +1871,8 @@
+             dot = np.dot(arr_a, arr_b)
+             # What np.linalg.norm returns, to the last bit, in half the time.
+             # A search calls this several times per picture.
+-            norm_a = np.sqrt(arr_a.dot(arr_a))
+-            norm_b = np.sqrt(arr_b.dot(arr_b))
++            norm_a = np.sqrt(np.einsum("i,i->", arr_a, arr_a))
++            norm_b = np.sqrt(np.einsum("i,i->", arr_b, arr_b))
+             if norm_a == 0 or norm_b == 0:
+                 return 0.0
+             return float(dot / (norm_a * norm_b))

@@ -1,0 +1,11 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -773,7 +773,7 @@
+         else [concatenated_tags]
+     )
+     distances = _tag_distances.get()
+-    if distances is None or distances.query != query:
++    if distances is None:
+         distances = _TagDistances(query)
+     d_query_words = distances.words
+ 

@@ -1,0 +1,15 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -759,10 +759,8 @@
+     behind when the block ends.
+     """
+     token = _tag_distances.set(_TagDistances(query))
+-    try:
+-        yield
+-    finally:
+-        _tag_distances.reset(token)
++    yield
++    _tag_distances.reset(token)
+ 
+ 
+ def _levenshtein_internal(concatenated_tags, query, picture_id=None):

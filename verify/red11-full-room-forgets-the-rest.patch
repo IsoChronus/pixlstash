@@ -1,0 +1,11 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -722,7 +722,7 @@
+     def rows(self, tag_words: list[str]) -> list[list[float]]:
+         """One row per tag word: its distance to each query word, then the least."""
+         if self._room <= 0:
+-            return self._compare(tag_words)
++            return [self._rows[word] for word in tag_words if word in self._rows]
+         missing = [word for word in tag_words if word not in self._rows]
+         if missing:
+             self._rows.update(zip(missing, self._compare(missing)))

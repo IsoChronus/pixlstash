@@ -1,0 +1,12 @@
+--- a/pixlstash/db_models/picture.py
++++ b/pixlstash/db_models/picture.py
+@@ -1139,8 +1139,7 @@
+             include_unimported=include_unimported,
+         ).apply(stmt, stack_scope)
+ 
+-        with remembered_tag_distances(query_str):
+-            results = session.exec(stmt).all()
++        results = session.exec(stmt).all()
+ 
+         if results:
+             top_rows = results[:20]

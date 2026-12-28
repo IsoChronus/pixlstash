@@ -1,0 +1,26 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -746,9 +746,20 @@
+         return rows
+ 
+ 
+-_tag_distances: contextvars.ContextVar[Optional[_TagDistances]] = (
+-    contextvars.ContextVar("tag_distances", default=None)
+-)
++class _Shared:
++    value = None
++
++    def get(self):
++        return self.value
++
++    def set(self, value):
++        self.value = value
++
++    def reset(self, token):
++        self.value = None
++
++
++_tag_distances = _Shared()
+ 
+ 
+ @contextmanager

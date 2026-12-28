@@ -1,0 +1,12 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -727,9 +727,6 @@
+         if missing:
+             self._rows.update(zip(missing, self._compare(missing)))
+             # What Python takes for the words and their rows, rounded up.
+-            self._room -= sum(
+-                300 + 32 * len(self.words) + 4 * len(word) for word in missing
+-            )
+         return [self._rows[word] for word in tag_words]
+ 
+     def _compare(self, tag_words: list[str]) -> list[list[float]]:

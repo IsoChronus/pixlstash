@@ -1,0 +1,11 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -709,7 +709,7 @@
+ 
+     def __init__(self, query: str):
+         words = query.split() if isinstance(query, str) else [query]
+-        words = [str(word).lower() for word in words]
++        words = list(dict.fromkeys(str(word).lower() for word in words))
+         self.query = query
+         self.words = [
+             word

@@ -1,0 +1,11 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -762,7 +762,7 @@
+     try:
+         yield
+     finally:
+-        _tag_distances.reset(token)
++        del token
+ 
+ 
+ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
