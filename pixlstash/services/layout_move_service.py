@@ -33,6 +33,7 @@ import string
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 from typing import Iterable, Optional
 
 from sqlalchemy import and_, func, or_
@@ -68,6 +69,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.path_utils import (
     may_be_file,
     path_is_within,
+    real_path,
     resolve_path_within,
 )
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
@@ -130,6 +132,11 @@ class LayoutRoot:
     path: str
     layout: Layout
     reference_folder_id: Optional[int]
+
+    @cached_property
+    def real_path(self) -> str:
+        """*path* with its links resolved, once for all the pictures of a plan."""
+        return real_path(self.path)
 
 
 @dataclass
@@ -450,7 +457,8 @@ def plan_moves(
         if source is None:
             skipped.append((picture.id, "path_outside_root"))
             continue
-        facets = facets_by_id.get(int(picture.id), {})
+        # Popped, so a plan does not keep the facts of pictures it is done with.
+        facets = facets_by_id.pop(int(picture.id), {})
         destination = relocate(
             relative_folder(source, root), facets, root.layout, vocabulary
         )
@@ -464,7 +472,12 @@ def plan_moves(
     return plan, skipped
 
 
-def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
+def _destination_stays_inside(
+    root_path: str,
+    destination_path: str,
+    inside: Optional[set] = None,
+    real_root: Optional[str] = None,
+) -> bool:
     """Whether writing *destination_path* actually lands inside *root_path*.
 
     The rendered components cannot escape lexically - ``folder_name`` strips
@@ -485,15 +498,24 @@ def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
     feature the owner loses. That is why the strict form is affordable here and
     was contentious for rotate, where refusing meant a photo that could not be
     turned at all.
+
+    A plan passes *inside*, the ``(root, folder)`` pairs that have passed so
+    far: they are not resolved again, and what passes here is added. It passes
+    *real_root*, the resolved root, so that is not worked out per picture either.
     """
-    ancestor = os.path.dirname(destination_path)
+    inside = set() if inside is None else inside
+    folder = os.path.dirname(destination_path)
+    if (root_path, folder) in inside:
+        return True
+    ancestor = folder
     while ancestor and not os.path.exists(ancestor):
         parent = os.path.dirname(ancestor)
         if parent == ancestor:
             break
         ancestor = parent
     try:
-        resolve_path_within(root_path, ancestor)
+        if (root_path, ancestor) not in inside:
+            resolve_path_within(root_path, ancestor, real_base=real_root)
     except ValueError as exc:
         logger.error(
             "Layout move: %s resolves through to somewhere outside the library "
@@ -505,6 +527,7 @@ def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
             exc,
         )
         return False
+    inside.update(((root_path, folder), (root_path, ancestor)))
     return True
 
 
@@ -1057,7 +1080,7 @@ def plan_match_moves(
             continue
         destination = match_destination(
             relative_folder(source, root),
-            facets_by_id.get(int(picture.id), {}),
+            facets_by_id.pop(int(picture.id), {}),
             root.layout,
             vocabulary,
         )
@@ -1113,6 +1136,9 @@ def _prepare_move(
     not less.
 
     Args:
+        claimed: What the plan has taken so far, added to here: every
+            destination path, and the folders that
+            :func:`_destination_stays_inside` need not resolve again.
         uniquify: Apply :func:`_free_name` to a taken destination instead of
             declining the picture. Phase 4c's whole-library migration only - see
             that function for why the two callers differ.
@@ -1130,7 +1156,9 @@ def _prepare_move(
     destination_path = os.path.join(
         root.path, *destination.split("/"), os.path.basename(source)
     )
-    if not _destination_stays_inside(root.path, destination_path):
+    if not _destination_stays_inside(
+        root.path, destination_path, claimed, root.real_path
+    ):
         return None, "destination_outside_root"
     # Two pictures of the same name from two folders can render into one. The
     # claim set catches the pair inside this batch; ``publish_no_clobber``

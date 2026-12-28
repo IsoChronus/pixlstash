@@ -10300,11 +10300,12 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   one; the file would land on another volume while the row went on naming a path
   inside the library. `_destination_stays_inside` resolves the **deepest
   ancestor that exists**, which is the only part a link can hide in, since
-  everything below it is created here as a plain directory. Strict
-  `resolve_path_within`, as the rotate sink uses — and affordable here in a way
-  it was contentious there: refusing means the picture stays in its current
-  folder, which is this engine's default answer to almost everything, not a
-  photo the owner can no longer turn.
+  everything below it is created here as a plain directory. A plan resolves
+  the root once, and each ancestor that passes once, not once for each picture
+  below it. Strict `resolve_path_within`, as the rotate sink uses — and
+  affordable here in a way it was contentious there: refusing means the picture
+  stays in its current folder, which is this engine's default answer to almost
+  everything, not a photo the owner can no longer turn.
 - **A source that resolves outside its root is refused**, which is not tidiness:
   everything below it moves a file.
 - **An emptied folder is kept.** Nothing in the module calls `rmdir`. A folder

@@ -153,9 +153,10 @@ def plan_migration(
         if source is None:
             skipped.append((last_id, "path_outside_root"))
             continue
+        # Popped, so a plan does not keep the facts of pictures it is done with.
         destination = migrate_destination(
             relative_folder(source, root),
-            facets_by_id.get(last_id, {}),
+            facets_by_id.pop(last_id, {}),
             root.layout,
             sweep_unfiled=sweep_unfiled,
         )
