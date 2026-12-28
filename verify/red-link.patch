@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/layout_move_service.py b/pixlstash/services/layout_move_service.py
+index 020818160..b5b647e84 100644
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -1225,7 +1225,7 @@ def filed_folders(session: Session, root_path: str, *, with_deleted: bool = Fals
+                 # The root itself, or a path that reached the root only through
+                 # a symlink and so climbs out of it relatively: neither is a
+                 # folder.
+-                if path == "." or f"{path}/".startswith("../"):
++                if path == ".":
+                     path = ""
+             else:
+                 path = ""

@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/picture_changes_service.py b/pixlstash/services/picture_changes_service.py
+index ff74bcb73..123426688 100644
+--- a/pixlstash/services/picture_changes_service.py
++++ b/pixlstash/services/picture_changes_service.py
+@@ -92,7 +92,7 @@ def folder_changes(session: Session, image_root: str) -> dict[str, float]:
+     ):
+         _keep_newest(newest, path, changes.get(picture_id))
+     for path, when in list(newest.items()):
+-        while "/" in path:
++        while False and "/" in path:
+             path = path.rpartition("/")[0]
+             _keep_newest(newest, path, when)
+     return newest
