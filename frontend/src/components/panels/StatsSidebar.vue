@@ -599,9 +599,19 @@ function buildQueryParams() {
 // A section's read drops its answer too once a newer stats read has begun.
 let statsReadSeq = 0;
 
+// A picture's details, a selection's or the lightbox take the statistics' place
+// on screen. A read asked for meanwhile is owed, and made once they are back.
+const statsOnScreen = computed(
+  () => railMode.value === "none" && !props.covered,
+);
+let statsOwed = false;
+
 // Resolves to whether this read's answer is the one on the panel: false when
-// it failed, or when a newer read superseded it and the panel is not its own.
+// it failed, was put off, or when a newer read superseded it and the panel is
+// not its own.
 async function fetchStats() {
+  statsOwed = !statsOnScreen.value;
+  if (statsOwed) return false;
   const seq = ++statsReadSeq;
   const qs = buildQueryParams();
   const prevRegularTags = stats.value?.regular_tags;
@@ -746,6 +756,15 @@ function refreshStats() {
     if (shown) readShownSections();
   });
 }
+
+// After the watch on the view: letting a picture go for another view is one read.
+watch(
+  statsOnScreen,
+  (onScreen) => {
+    if (onScreen && statsOwed && sidebarStore.statsOpen) refreshStats();
+  },
+  { flush: "post" },
+);
 
 // The failed read's Look again goes from under the spinner its read shows, so
 // focus moves first to the head's refresh button, which takes it back once the

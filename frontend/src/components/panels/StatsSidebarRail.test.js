@@ -411,6 +411,102 @@ describe("the view's stats", () => {
     ]);
   });
 
+  describe("on a view that changes", () => {
+    const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+    const reads = () => getPictureStats.mock.calls.map(([qs]) => qs);
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    async function mountAndRead() {
+      const wrapper = mountRail();
+      await settle();
+      getPictureStats.mockClear();
+      return wrapper;
+    }
+    // A tag change is read 2 s after the last one.
+    async function changeTags() {
+      useWsStore().wsTagUpdate = { key: 1, pictureIds: [8] };
+      await settle(2000);
+    }
+
+    it.each([
+      [
+        "a selected picture",
+        () => (useSelectionStore().selectedImageIds = [7]),
+        () => (useSelectionStore().selectedImageIds = []),
+      ],
+      [
+        "the lightbox",
+        (wrapper) => wrapper.setProps({ covered: true }),
+        (wrapper) => wrapper.setProps({ covered: false }),
+      ],
+    ])(
+      "wait behind %s and are read once when they return",
+      async (_label, hide, show) => {
+        const wrapper = await mountAndRead();
+        await hide(wrapper);
+        useFilterStore().favouriteOnlyFilter = true;
+        await changeTags();
+        expect(reads()).toEqual([]);
+        getPictureStats.mockResolvedValue({
+          total: 4,
+          tagged: 4,
+          untagged: 0,
+          total_tags: 8,
+          avg_tags_per_image: 2,
+          top_tags: [],
+        });
+        await show(wrapper);
+        await settle();
+        expect(reads()).toEqual(["favourite=1"]);
+        expect(tiles(wrapper)).toEqual([
+          "4Pictures",
+          "8Tags",
+          "2.0Tags / picture",
+        ]);
+      },
+    );
+
+    it("are read once when a picture is let go for another view", async () => {
+      await mountAndRead();
+      useSelectionStore().selectedImageIds = [7];
+      await changeTags();
+      useSelectionStore().selectedImageIds = [];
+      useFilterStore().favouriteOnlyFilter = true;
+      await settle();
+      expect(reads()).toEqual(["favourite=1"]);
+    });
+
+    it("return without a read when nothing changed behind a picture", async () => {
+      await mountAndRead();
+      useSelectionStore().selectedImageIds = [7];
+      await settle();
+      useSelectionStore().selectedImageIds = [];
+      await settle();
+      expect(reads()).toEqual([]);
+    });
+
+    it("wait for a rail shut before the picture is let go", async () => {
+      await mountAndRead();
+      useSelectionStore().selectedImageIds = [7];
+      await changeTags();
+      useSidebarStore().statsOpen = false;
+      await settle();
+      useSelectionStore().selectedImageIds = [];
+      await settle();
+      expect(reads()).toEqual([]);
+      useSidebarStore().statsOpen = true;
+      await settle();
+      expect(reads()).toEqual([""]);
+    });
+
+    it("follow a tag change while they are on screen", async () => {
+      await mountAndRead();
+      await changeTags();
+      expect(reads()).toEqual([""]);
+    });
+  });
+
   it("count one face cluster of the person, as the grid shows", async () => {
     useSelectionStore().selectedCharacter = "5";
     useFilterStore().faceClusterFilter = {
