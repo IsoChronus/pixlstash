@@ -24,6 +24,8 @@ class _FakeTask:
 
 
 class _OneShotFinder:
+    uses_gpu = True
+
     def __init__(self):
         self._returned = False
 
@@ -109,6 +111,8 @@ def test_runner_stop_race_is_quiet_during_planner_shutdown():
 
 class _IdleFinder:
     """A finder that never has work, so the loop just cycles over it."""
+
+    uses_gpu = True
 
     def __init__(self, name: str, find_delay_s: float = 0.0):
         self._name = name
@@ -1392,3 +1396,130 @@ def test_release_ends_the_hold_without_waiting_for_the_lease():
         assert [task.id for task in submitted] == ["task-1"]
     finally:
         planner.stop()
+
+
+class _CountedFinder(BaseTaskFinder):
+    """Hands out ``work`` tasks. Does not say whether they need the card."""
+
+    def __init__(self, name, work=0, waits_for=()):
+        super().__init__()
+        self._name = name
+        self.work = work
+        self._waits_for = list(waits_for)
+
+    def finder_name(self) -> str:
+        return self._name
+
+    def depends_on(self) -> list:
+        return self._waits_for
+
+    def find_task(self):
+        if not self.work:
+            return None
+        self.work -= 1
+        return _FakeTask(self._name)
+
+
+class _CountedCpuFinder(_CountedFinder):
+    uses_gpu = False
+
+
+@pytest.mark.parametrize(
+    ("holds", "goes_on"),
+    [
+        ([("lease", True)], ["cpu"]),
+        ([("import", False)], []),
+        ([("lease", True), ("import", False)], []),
+        ([("import", False), ("lease", True)], []),
+        # The same owner again: its last word counts.
+        ([("lease", False), ("lease", True)], ["cpu"]),
+    ],
+)
+def test_a_gpu_only_hold_stops_only_the_finders_that_need_the_card(holds, goes_on):
+    """A finder that does not say what it needs counts as one that does."""
+    runner = _FastCompleteRunner()
+    submitted = []
+    runner.on_submit = lambda task: submitted.append(task.id)
+    planner = WorkPlanner(
+        task_runner=runner,
+        task_finders=[_CountedFinder("unsaid", 1), _CountedCpuFinder("cpu", 1)],
+    )
+    for owner, gpu_only in holds:
+        planner.hold(owner, None, gpu_only=gpu_only)
+    planner._run_finders_once()
+    assert submitted == goes_on
+
+    for owner, _gpu_only in holds:
+        planner.release(owner)
+    planner._run_finders_once()
+    assert sorted(submitted) == ["cpu", "unsaid"]
+
+
+def test_a_gpu_only_hold_and_a_full_hold_end_apart():
+    planner = WorkPlanner(task_runner=_FastCompleteRunner(), task_finders=[])
+    planner.hold("lease", None, gpu_only=True)
+    assert planner._held_for() <= 0, "the loop would sleep while imports have work"
+    assert planner._held_for(uses_gpu=True) > 0
+    planner.hold("import", 30)
+    # The loop sleeps out the import's hold, not the lease's.
+    assert 29.0 < planner._held_for() <= 30.0 + 1e-6
+    planner.release("lease")
+    assert planner._held_for() > 0, "the lease's end let work into the import"
+    planner.release("import")
+    assert planner._held_for(uses_gpu=True) <= 0
+
+
+def test_a_cpu_finder_waits_with_the_held_finder_it_depends_on():
+    """Imports go on during the wait, so the "no more work" the embedding finder
+    gave before it says nothing about the pictures that arrived since. A
+    duplicate scan that took it at its word would leave them out."""
+    runner = _FastCompleteRunner()
+    submitted = []
+    embeddings = _CountedFinder("embeddings")
+    scan = _CountedCpuFinder("scan", waits_for=[TaskType.IMAGE_EMBEDDING])
+    planner = WorkPlanner(
+        task_runner=runner,
+        task_finders={TaskType.IMAGE_EMBEDDING: embeddings, TaskType.DEDUP_SCAN: scan},
+    )
+
+    def complete_at_once(task):
+        submitted.append(task.id)
+        planner.on_task_complete(task, None)
+
+    runner.on_submit = complete_at_once
+    planner._run_finders_once()
+    planner.hold("lease", None, gpu_only=True)
+    planner._run_finders_once()
+
+    embeddings.work = scan.work = 1
+    for _ in range(3):
+        planner._run_finders_once()
+    assert submitted == [], "the scan ran without the new picture's embedding"
+
+    planner.release("lease")
+    for _ in range(3):
+        planner._run_finders_once()
+    assert submitted == ["embeddings", "scan"]
+
+
+def test_a_held_finder_that_was_detached_does_not_block_the_one_that_waits_for_it():
+    """The cycle under way still gives it a turn, and nothing would ever say
+    again that it has no more work."""
+    runner = _FastCompleteRunner()
+    submitted = []
+    runner.on_submit = lambda task: submitted.append(task.id)
+    embeddings = _CountedFinder("embeddings")
+    planner = WorkPlanner(
+        task_runner=runner,
+        task_finders={
+            TaskType.IMAGE_EMBEDDING: embeddings,
+            TaskType.DEDUP_SCAN: _CountedCpuFinder(
+                "scan", 1, waits_for=[TaskType.IMAGE_EMBEDDING]
+            ),
+        },
+    )
+    planner.hold("lease", None, gpu_only=True)
+    planner.detach_finders([TaskType.IMAGE_EMBEDDING])
+    planner._sweep_finder(embeddings, 0, 2, False)
+    planner._run_finders_once()
+    assert submitted == ["scan"]

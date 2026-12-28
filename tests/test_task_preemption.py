@@ -16,13 +16,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from pixlstash.resources.arbiter import LeaseState, ResourceArbiter
+from pixlstash.resources.arbiter import LeaseState, ResourceArbiter, Tenant
 from pixlstash.resources.ledger import DeviceReading
 from pixlstash.task_runner import TaskCancelledError, TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.vault import Vault
+from pixlstash.work_planner import WorkPlanner
 
 
 class _NoCard:
@@ -361,7 +363,7 @@ def test_pixlstash_yields_only_for_a_lease_that_still_waits(meanwhile, stopped):
     lease = SimpleNamespace(id="lease-1", label="Portrait", state=LeaseState.WAITING)
 
     class _Planner:
-        def hold(self, owner, seconds):
+        def hold(self, owner, seconds, gpu_only=False):
             lease.state = meanwhile
 
         def release(self, owner):
@@ -390,7 +392,7 @@ def test_a_grant_landing_before_the_hold_does_not_leave_the_planner_held():
     holds = set()
 
     class _Planner:
-        def hold(self, owner, seconds):
+        def hold(self, owner, seconds, gpu_only=False):
             lease.state = LeaseState.GRANTED
             Vault._on_resource_lease(vault, {"change": "granted", "lease_id": owner})
             holds.add(owner)
@@ -498,6 +500,113 @@ def test_a_lease_granted_during_the_wait_unloads_nothing(runner, monkeypatch):
     batch.release.set()
     assert _until(lambda: "UnloadModels" in runner.endings)
     assert unloaded == []
+
+
+class _FillingCard(_OneCard):
+    """One card that another app fills and later gives back."""
+
+    def __init__(self):
+        self.used_mb = 20000
+
+    def devices(self, max_age_s=1.0):
+        return [
+            DeviceReading(
+                uuid=self.CARD,
+                name="Test GPU",
+                total_mb=24576,
+                used_mb=self.used_mb,
+                free_mb=24576 - self.used_mb,
+                measurable=True,
+            )
+        ]
+
+
+class _QuickCpuTask(BaseTask):
+    def __init__(self):
+        super().__init__(task_type="WatchFolderImportTask")
+
+    def _run_task(self):
+        return "done"
+
+
+class _GpuWorkFinder(BaseTaskFinder):
+    """Hands out ``work`` tasks for the GPU worker."""
+
+    TASK = _QuickGpuTask
+
+    def __init__(self):
+        super().__init__()
+        self.work = 0
+
+    def finder_name(self):
+        return type(self).__name__
+
+    def find_task(self):
+        if not self.work:
+            return None
+        self.work -= 1
+        return self.TASK()
+
+
+class _CpuWorkFinder(_GpuWorkFinder):
+    uses_gpu = False
+    TASK = _QuickCpuTask
+
+
+@pytest.mark.parametrize("ending", ["released", "granted"])
+def test_only_gpu_work_waits_while_a_lease_waits_for_the_card(ending):
+    """The real arbiter, planner and runner: a training run that waits for the
+    card, maybe all night, does not stop watch folder imports or thumbnails."""
+    card = _FillingCard()
+    arbiter = ResourceArbiter(card, usage=lambda: 0)
+    runner = TaskRunner(name="lease-wait-test", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(task.type))
+    gpu, cpu = _GpuWorkFinder(), _CpuWorkFinder()
+    planner = WorkPlanner(task_runner=runner, task_finders=[gpu, cpu])
+    runner.add_task_complete_callback(planner.on_task_complete)
+    unloaded = []
+    vault = _vault_on(
+        runner,
+        lambda: unloaded.append(True),
+        _work_planner=planner,
+        notify=lambda *args: None,
+    )
+    vault._release_yield_hold = lambda lease_id: Vault._release_yield_hold(
+        vault, lease_id
+    )
+    arbiter.add_yielder(lambda lease: Vault._yield_gpu(vault, lease))
+    arbiter.add_listener(lambda payload: Vault._on_resource_lease(vault, payload))
+
+    runner.start()
+    planner.start()
+    lease = arbiter.request(Tenant.AITOOLKIT, "train", device=card.CARD, need_mb=16000)
+    try:
+        assert lease.state is LeaseState.WAITING
+        assert _until(lambda: unloaded), "PixlStash made no room for the run"
+
+        gpu.work, cpu.work = 1, 3
+        planner.wake()
+        assert _until(lambda: endings.count("WatchFolderImportTask") == 3, 10), (
+            "the wait for the card stopped work that does not need it"
+        )
+        assert gpu.work == 1, "GPU work was handed out while a run waits for the card"
+        assert lease.state is LeaseState.WAITING
+
+        if ending == "released":
+            lease.release()
+        else:
+            card.used_mb = 0
+            arbiter.kick()
+            assert _until(lambda: lease.state is LeaseState.GRANTED, 10)
+        cpu.work = 1
+        planner.wake()
+        assert _until(lambda: gpu.work == 0, 10), "GPU work never came back"
+        assert _until(lambda: endings.count("WatchFolderImportTask") == 4, 10)
+    finally:
+        lease.release()
+        planner.stop()
+        runner.stop()
 
 
 def test_the_idle_sweep_unloads_on_the_gpu_worker_once(runner):
