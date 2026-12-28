@@ -1,0 +1,11 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -2927,7 +2927,7 @@
+     for picture_id, facets in kept.items():
+         people = facets.get(FACET_CHARACTERS)
+         left = (replaced.get(picture_id) or {}).get(FACET_CHARACTERS)
+-        if isinstance(people, dict) and isinstance(left, dict):
++        if False and isinstance(people, dict) and isinstance(left, dict):
+             facets[FACET_CHARACTERS] = {
+                 face_id: person
+                 for face_id, person in people.items()
