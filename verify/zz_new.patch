@@ -1,0 +1,4378 @@
+diff --git a/tests/test_zz_recipe_new.py b/tests/test_zz_recipe_new.py
+new file mode 100644
+index 0000000000..f03e69468a
+--- /dev/null
++++ b/tests/test_zz_recipe_new.py
+@@ -0,0 +1,1858 @@
++"""Route-level tests for the recipe consent controls (R3, CWE-829).
++
++The graph a recipe replays is **file metadata**: whoever made the image authored
++it, and PixlStash's premise is importing images from elsewhere. Replaying it
++executes it on the owner's ComfyUI, bounded only by which node packs are
++installed. Two of the three controls are asserted here at the HTTP boundary,
++because a control that only exists in the dialog is not a control:
++
++1. ``GET /comfyui/pictures/{id}/recipe`` discloses the distinct ``class_type``
++   list, so the owner can see what they are approving.
++2. The read endpoint reports whether the source file came from *outside* this
++   instance, which is what turns "an embedded workflow" into "someone else's
++   embedded workflow".
++
++The third is the refusal on the run itself. It used to be ``POST
++/comfyui/run_recipe``, which #1410 retired; ``POST /workflows/run`` carries it
++now, and ``tests/test_workflows_api.py`` asserts it in both directions -- the
++refusal must fire without ``allow_unchecked`` AND the run must still succeed
++with it, since over-blocking is its own regression.
++
++The B5 classes at the foot of the file cover the same endpoint's *extended*
++read - the negative prompt, the sampler settings, the LoRA strengths, the
++workflow, and the A1111 branch - plus the picture-list filter that resolves
++a workflow to the variants that made its pictures.
++"""
++
++import gc
++import hashlib
++import io
++import json
++import os
++import socket
++import sqlite3
++import tempfile
++import time
++from concurrent.futures import ThreadPoolExecutor
++
++import pytest
++from fastapi.testclient import TestClient
++from PIL import Image
++from PIL.PngImagePlugin import PngInfo
++
++import pixlstash.routes.comfyui as comfyui_module
++from pixlstash.authz.policy import AccessPolicy
++from pixlstash.authz.registry import ROUTE_POLICIES
++from pixlstash.route_inventory import api_endpoint_set
++from pixlstash.services.workflow_hash import (
++    topology_hash as api_topology_hash,
++    ui_topology_hash,
++)
++from pixlstash.db_models import Picture, Project
++from pixlstash.hub.workflow_cards import CORE_RULE_VERSION, auto_workflow_id
++from pixlstash.db_models.generation import Generation, GenerationInput
++from pixlstash.server import Server
++from pixlstash.services.model_shelf_service import shelf_uuid
++from pixlstash.services.workflow_identity import WORKFLOW_KEY_VERSION
++from tests.authz_guard import no_spa_fallback  # noqa: F401
++from tests.conftest import _is_model_host
++from tests.utils import bearer_client, mint_read_token, upload_pictures_and_wait
++
++API = "/api/v1"
++
++pytestmark = pytest.mark.usefixtures("no_spa_fallback")
++
++# A minimal but realistic API-format graph: a loader, a sampler with a seed, two
++# text encoders and a writer. Deliberately declared out of alphabetical order so
++# the sorted disclosure is actually proven to sort.
++RECIPE_GRAPH = {
++    "9": {
++        "class_type": "SaveImage",
++        "inputs": {"filename_prefix": "ComfyUI", "images": ["3", 0]},
++    },
++    "3": {
++        "class_type": "KSampler",
++        "inputs": {"seed": 12345, "steps": 20, "model": ["4", 0]},
++    },
++    "4": {
++        "class_type": "CheckpointLoaderSimple",
++        "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"},
++    },
++    "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "a cat"}},
++    "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry"}},
++    # Not a node: the sanitizer drops it, so it must not reach the class list.
++    "pixlstash_output_nodes": ["9"],
++}
++
++OBJECT_INFO = {
++    "SaveImage": {"input": {"required": {"filename_prefix": ["STRING", {}]}}},
++    # ``control_after_generate`` is what marks the input as a seed; without it
++    # the recipe has nothing to re-roll and is honestly reported unavailable.
++    "KSampler": {
++        "input": {
++            "required": {
++                "seed": ["INT", {"default": 0, "control_after_generate": True}]
++            }
++        }
++    },
++    "CheckpointLoaderSimple": {
++        "input": {"required": {"ckpt_name": [["sd_xl_base_1.0.safetensors"], {}]}}
++    },
++    "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}},
++}
++
++EXPECTED_CLASSES = [
++    "CheckpointLoaderSimple",
++    "CLIPTextEncode",
++    "KSampler",
++    "SaveImage",
++]
++
++
++def _recipe_png_bytes(graph: dict, colour: tuple[int, int, int]) -> bytes:
++    """A PNG carrying *graph* in its ComfyUI ``prompt`` text chunk."""
++    img = Image.new("RGB", (256, 256), colour)
++    meta = PngInfo()
++    meta.add_text("prompt", json.dumps(graph))
++    buf = io.BytesIO()
++    img.save(buf, format="PNG", pnginfo=meta)
++    return buf.getvalue()
++
++
++@pytest.fixture
++def env():
++    """A live server with one imported picture that carries a recipe."""
++    temp_dir = tempfile.TemporaryDirectory()
++    config_path = os.path.join(temp_dir.name, "server-config.json")
++    with open(config_path, "w") as fh:
++        fh.write(json.dumps({"port": 8000}))
++    server = Server(config_path)
++    server.__enter__()
++    try:
++        client = TestClient(server.api, raise_server_exceptions=True)
++        r = client.post(
++            f"{API}/login",
++            json={"username": "owner", "password": "example-owner-password"},
++        )
++        assert r.status_code == 200, r.text
++
++        files = [
++            (
++                "file",
++                (
++                    "recipe.png",
++                    _recipe_png_bytes(RECIPE_GRAPH, (120, 90, 200)),
++                    "image/png",
++                ),
++            )
++        ]
++        st = upload_pictures_and_wait(client, files, timeout_s=60)
++        assert st["status"] == "completed", st
++
++        r = client.get(f"{API}/pictures")
++        assert r.status_code == 200, r.text
++        picture_ids = [p["id"] for p in r.json()]
++        assert picture_ids, "The recipe picture did not import"
++
++        yield server, client, picture_ids[0]
++    finally:
++        server.__exit__(None, None, None)
++        temp_dir.cleanup()
++        gc.collect()
++
++
++def _comfyui_reachable(monkeypatch):
++    monkeypatch.setattr(
++        comfyui_module, "fetch_object_info", lambda url: dict(OBJECT_INFO)
++    )
++
++
++def _comfyui_unreachable(monkeypatch):
++    def boom(url):
++        raise RuntimeError(f"Could not reach ComfyUI at {url}")
++
++    monkeypatch.setattr(comfyui_module, "fetch_object_info", boom)
++
++
++def _clear_origin_fields(server, pic_id: int) -> None:
++    """Make *pic_id* look like this instance generated it.
++
++    The import path stamps ``original_file_name``; PixlStash's own ComfyUI
++    import does not. Clearing it is the cheapest faithful way to exercise the
++    not-imported branch without standing up a generation run.
++    """
++
++    def update(session):
++        pic = session.get(Picture, pic_id)
++        pic.original_file_name = None
++        pic.import_source_folder = None
++        pic.reference_folder_id = None
++        session.add(pic)
++        session.commit()
++
++    server.vault.db.run_task(update)
++
++
++def _set_watch_folder_origin(server, pic_id: int, folder: str) -> None:
++    """Make *pic_id* look like a watch-folder import."""
++
++    def update(session):
++        pic = session.get(Picture, pic_id)
++        pic.original_file_name = None
++        pic.import_source_folder = folder
++        session.add(pic)
++        session.commit()
++
++    server.vault.db.run_task(update)
++
++
++class TestRecipeDisclosesNodeClasses:
++    def test_lists_the_distinct_class_types_sorted(self, env, monkeypatch):
++        server, client, pic_id = env
++        _comfyui_reachable(monkeypatch)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        assert body["available"] is True, body
++        # Distinct (two CLIPTextEncode nodes collapse to one entry), sorted, and
++        # free of the non-node bookkeeping key the sanitizer drops.
++        assert body["node_classes"] == EXPECTED_CLASSES
++        assert body["node_count"] == 5
++        # The count the distinct list hides: a second pass of one class.
++        assert body["node_class_counts"] == {
++            "CLIPTextEncode": 2,
++            "CheckpointLoaderSimple": 1,
++            "KSampler": 1,
++            "SaveImage": 1,
++        }
++        # This map is too sparse to type the chain, and says so rather than
++        # calling it straight.
++        assert body["lora_chain"]["branches"] is None
++        assert body["lora_chain"]["refusal"]
++
++    def test_the_class_list_survives_an_unreachable_comfyui(self, env, monkeypatch):
++        """The disclosure is read from the file, not from ComfyUI.
++
++        This is the case that matters most: the pre-flight is the thing that
++        goes missing when ComfyUI is down, and that is exactly when the owner
++        has nothing else to judge the graph by.
++        """
++        server, client, pic_id = env
++        _comfyui_unreachable(monkeypatch)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        assert body["preflight"]["checked"] is False
++        assert body["node_classes"] == EXPECTED_CLASSES
++
++
++class TestRecipeReportsSourceOrigin:
++    def test_an_uploaded_picture_is_reported_as_imported(self, env, monkeypatch):
++        server, client, pic_id = env
++        _comfyui_reachable(monkeypatch)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        assert body["source_is_imported"] is True
++        assert body["source_label"] == "Imported file"
++
++    def test_a_locally_generated_picture_is_not(self, env, monkeypatch):
++        server, client, pic_id = env
++        _comfyui_reachable(monkeypatch)
++        _clear_origin_fields(server, pic_id)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        assert body["source_is_imported"] is False
++        assert body["source_label"] is None
++
++    def test_a_watched_folder_names_the_route_in_not_the_path(self, env, monkeypatch):
++        server, client, pic_id = env
++        _comfyui_reachable(monkeypatch)
++        _set_watch_folder_origin(server, pic_id, "/home/someone/private/incoming")
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        assert body["source_is_imported"] is True
++        assert body["source_label"] == "Watched folder"
++        # The owner's filesystem layout is not the dialog's business.
++        assert "/home/someone" not in json.dumps(body)
++
++
++def test_generate_variants_judges_each_pixlstash_node_on_its_own(env, monkeypatch):
++    """A saver and the digest loaders do not stop a variant; the picture
++    loader does (#1521), because it would not read this picture."""
++    server, client, _pic_id = env
++    _comfyui_reachable(monkeypatch)
++    graph = json.loads(json.dumps(RECIPE_GRAPH))
++    graph["9"] = {
++        "class_type": "PixlStashPictureSaver",
++        "inputs": {"filename_prefix": "v", "images": ["3", 0]},
++    }
++    graph["10"] = {"class_type": "PixlStashVAELoader", "inputs": {"vae_sha256": "a"}}
++    graph["11"] = {
++        "class_type": "PixlStashAdapterLoader",
++        "inputs": {"adapter_sha256": "b", "model": ["4", 0]},
++    }
++    runs = _upload_one(client, "pack-ok.png", _recipe_png_bytes(graph, (1, 2, 3)))
++    body = client.get(f"{API}/comfyui/pictures/{runs}/recipe").json()
++    assert body["available"] is True, body
++    assert body["pixlstash_nodes"] == [], body
++
++    graph["12"] = {
++        "class_type": "PixlStashPictureLoader",
++        "inputs": {"picture_ids": ""},
++    }
++    refused = _upload_one(client, "pack-no.png", _recipe_png_bytes(graph, (4, 5, 6)))
++    body = client.get(f"{API}/comfyui/pictures/{refused}/recipe").json()
++    assert body["available"] is False, body
++    assert body["reason"] == "pixlstash_nodes"
++    assert [(n["node_id"], n["why"]) for n in body["pixlstash_nodes"]] == [
++        ("12", "picks_its_own_picture")
++    ], body
++
++    # Ids that say they are this library's and this shelf's are what a graph
++    # opened in ComfyUI from here holds (#1912): a variant of its picture runs.
++    graph["12"]["inputs"] = {"picture_ids": "1", "library": server.vault.library_uuid}
++    graph["13"] = {
++        "class_type": "PixlStashCheckpointLoader",
++        "inputs": {"checkpoint_id": "1", "shelf": shelf_uuid(server.hub)},
++    }
++    own = _upload_one(client, "pack-own.png", _recipe_png_bytes(graph, (7, 8, 9)))
++    body = client.get(f"{API}/comfyui/pictures/{own}/recipe").json()
++    assert (body["available"], body["pixlstash_nodes"]) == (True, []), body
++
++    # Another library's and another shelf's are not.
++    graph["12"]["inputs"]["library"] = "another-library"
++    graph["13"]["inputs"]["shelf"] = "another-shelf"
++    other = _upload_one(client, "pack-other.png", _recipe_png_bytes(graph, (1, 1, 2)))
++    body = client.get(f"{API}/comfyui/pictures/{other}/recipe").json()
++    assert sorted((n["node_id"], n["why"]) for n in body["pixlstash_nodes"]) == [
++        ("12", "picks_its_own_picture"),
++        ("13", "per_hub_checkpoint"),
++    ], body
++
++
++# ── The extended read (B5): the rest of the recipe, and the workflow filters ──
++
++# A graph that actually carries what the extended read reports: both prompts
++# wired to a sampler, a LoRA at two strengths, and the five sampler settings.
++FULL_GRAPH = {
++    "3": {
++        "class_type": "KSampler",
++        "inputs": {
++            "seed": 42,
++            "steps": 25,
++            "cfg": 7.5,
++            "sampler_name": "euler",
++            "scheduler": "normal",
++            "denoise": 1.0,
++            "model": ["5", 0],
++            # Through a node that carries BOTH sides, so the walk has to
++            # follow the one it started on rather than whichever it meets.
++            "positive": ["8", 0],
++            "negative": ["8", 1],
++        },
++    },
++    "4": {
++        "class_type": "CheckpointLoaderSimple",
++        "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"},
++    },
++    "5": {
++        "class_type": "LoraLoader",
++        "inputs": {
++            "lora_name": "example-style.safetensors",
++            "strength_model": 0.8,
++            "strength_clip": 0.6,
++            "model": ["4", 0],
++            "clip": ["4", 1],
++        },
++    },
++    "6": {
++        "class_type": "CLIPTextEncode",
++        "inputs": {"text": "a castle on a hill", "clip": ["5", 1]},
++    },
++    "7": {
++        "class_type": "CLIPTextEncode",
++        "inputs": {"text": "blurry, watermark", "clip": ["5", 1]},
++    },
++    "8": {
++        "class_type": "ControlNetApplyAdvanced",
++        "inputs": {
++            "positive": ["6", 0],
++            "negative": ["7", 0],
++            "strength": 1.0,
++        },
++    },
++    "9": {
++        "class_type": "SaveImage",
++        "inputs": {"filename_prefix": "ComfyUI", "images": ["3", 0]},
++    },
++}
++
++# One A1111 generation, written the way the web UI writes it: the prompts on
++# their own lines, the fields on the last one, a LoRA as a prompt tag.
++A1111_PARAMETERS = (
++    "a castle on a hill <lora:example-style:0.8>\n"
++    "Negative prompt: blurry, watermark\n"
++    "Steps: 25, Sampler: Euler a, CFG scale: 7, Seed: 4242, Size: 512x768, "
++    "Model hash: 0123456789, Model: sd_xl_base_1.0"
++)
++
++
++def _a1111_png_bytes(parameters: str, colour: tuple[int, int, int]) -> bytes:
++    """A PNG carrying A1111 infotext in its ``parameters`` text chunk."""
++    img = Image.new("RGB", (256, 256), colour)
++    meta = PngInfo()
++    meta.add_text("parameters", parameters)
++    buf = io.BytesIO()
++    img.save(buf, format="PNG", pnginfo=meta)
++    return buf.getvalue()
++
++
++def _upload_one(client, name: str, data: bytes) -> int:
++    """Import one picture and return its id."""
++    st = upload_pictures_and_wait(
++        client, [("file", (name, data, "image/png"))], timeout_s=60
++    )
++    assert st["status"] == "completed", st
++    r = client.get(f"{API}/pictures")
++    assert r.status_code == 200, r.text
++    return max(p["id"] for p in r.json())
++
++
++# ===========================================================================
++# The Recipe section's read (#1313)
++#
++# `GET /comfyui/pictures/{id}/workflow` carries what the lightbox's Recipe
++# section shows beside the graph it already served. Asserted here rather than in
++# a suite of its own because this module already imports a picture whose file
++# carries a real API `prompt` chunk, which is the expensive half; the graph
++# reading itself is unit-tested in `tests/test_picture_recipe.py`.
++# ===========================================================================
++
++
++SHELF_CHECKPOINT_SHA = "c" * 64
++
++
++def _shelf_checkpoint(server) -> None:
++    """Put the recipe's own checkpoint on the shelf, named but not hashed alike.
++
++    Named rather than digest-matched on purpose: the graph says
++    ``ckpt_name``, so the match is by name and the badge must stay off.
++    """
++    with server.hub.transaction() as conn:
++        conn.execute(
++            "INSERT INTO model (file_kind, filename, sha256, provenance) "
++            "VALUES ('checkpoint', ?, ?, 'scanned')",
++            ("sd_xl_base_1.0.safetensors", SHELF_CHECKPOINT_SHA),
++        )
++
++
++def _shelf_model_id(server) -> int:
++    row = server.hub.fetchall(
++        "SELECT id FROM model WHERE filename = 'sd_xl_base_1.0.safetensors'"
++    )
++    assert row, "the shelf checkpoint was not written"
++    return row[0]["id"]
++
++
++def _topology_hash(server, pic_id: int) -> str:
++    """The topology the scan filed for *pic_id*, waited for.
++
++    Polled rather than read once, and read BEFORE the request that is asserted
++    against it. The extraction pass stamps this column in the background, so a
++    single read taken after the response compares two different moments: the
++    route honestly answered `null` for a picture not yet filed, and the column
++    was written while the assertion was being set up. That passed or failed on
++    how busy the machine was - it went red only when `tests/test_migrations.py`
++    ran first and slowed the scan down. `_variant_of` below waits for the same
++    pass for the same reason.
++    """
++    for _ in range(120):
++        pics = server.vault.db.run_immediate_read_task(
++            Picture.find, id=pic_id, select_fields=["id", "workflow_topology_hash"]
++        )
++        value = getattr(pics[0], "workflow_topology_hash", None) if pics else None
++        if value:
++            return value
++        time.sleep(0.5)
++    raise AssertionError(f"the workflow scan never filed picture {pic_id}")
++
++
++def _second_picture(client) -> int:
++    """One more imported picture, to stand in as a run's input."""
++    files = [
++        (
++            "file",
++            (
++                "input-recipe.png",
++                _recipe_png_bytes(RECIPE_GRAPH, (30, 60, 90)),
++                "image/png",
++            ),
++        )
++    ]
++    st = upload_pictures_and_wait(client, files, timeout_s=60)
++    assert st["status"] == "completed", st
++    r = client.get(f"{API}/pictures")
++    assert r.status_code == 200, r.text
++    return max(p["id"] for p in r.json())
++
++
++def _variant_of(server, pic_id: int) -> str:
++    """The variant the import filed for *pic_id*, waited for.
++
++    Read rather than written: the extraction pass owns
++    ``picture.workflow_structural_hash`` and would overwrite a hand-written
++    one, so a test that needs a picture on a card has to card the variant the
++    picture actually has.
++    """
++    for _ in range(120):
++        pics = server.vault.db.run_immediate_read_task(
++            Picture.find, id=pic_id, select_fields=["id", "workflow_structural_hash"]
++        )
++        value = getattr(pics[0], "workflow_structural_hash", None) if pics else None
++        if value:
++            return value
++        time.sleep(0.5)
++    raise AssertionError(f"picture {pic_id} was never filed under a variant")
++
++
++def _core(name: str) -> str:
++    """A stand-in core hash: 64 hex, like the real one."""
++    return hashlib.sha256(name.encode("utf-8")).hexdigest()
++
++
++CORE_SHARED = _core("core-shared")
++CORE_OTHER = _core("core-other")
++# A manual group's id: 32 hex, a uuid's.
++MANUAL_ID = _core("manual-group")[:32]
++
++
++def _card_picture(server, pic_id: int, key: str, core: str) -> str:
++    """Put *pic_id*'s variant on card *key*, and its topology in the automatic
++    workflow ``auto:<core>``.
++
++    The rows the card pass derives, written directly with the names this test
++    can assert on. Content-addressed rows (the topology and the recipe) are the
++    pipeline's own and are left alone.
++    """
++    structural = _variant_of(server, pic_id)
++    row = server.hub.fetchone(
++        "SELECT topology_hash FROM workflow_recipe WHERE structural_hash = ?",
++        (structural,),
++    )
++    assert row is not None, f"the hub filed no recipe for {structural}"
++    with server.hub.transaction() as conn:
++        conn.execute(
++            "INSERT OR REPLACE INTO workflow_variant "
++            "(structural_hash, topology_hash, workflow_key, key_version) "
++            "VALUES (?, ?, ?, ?)",
++            (structural, row["topology_hash"], key, WORKFLOW_KEY_VERSION),
++        )
++        # Hand-picked like the key: the empty family set, whatever the
++        # pipeline derived, so the workflow is the one this test names.
++        conn.execute(
++            "INSERT OR REPLACE INTO workflow_variant_family "
++            "(structural_hash, families) VALUES (?, '')",
++            (structural,),
++        )
++        conn.execute(
++            # `specials` and `traits` are written even though this row is a stand-in:
++            # NULL means "no pass has read this topology", so the live backfill
++            # finder would pick the variant straight back up and overwrite the
++            # hand-picked key and core hash this helper exists to install.
++            "INSERT OR REPLACE INTO workflow_topology_core "
++            "(topology_hash, core_hash, core_version, workflow_type, slots, "
++            "specials, traits) VALUES (?, ?, ?, NULL, '[]', '', '')",
++            (row["topology_hash"], core, CORE_RULE_VERSION),
++        )
++    return structural
++
++
++class TestRecipeReadsTheWholeRecipe:
++    def test_a_comfyui_graph_reports_prompts_settings_and_strengths(
++        self, env, monkeypatch
++    ):
++        server, client, _ = env
++        # Deliberately with ComfyUI down: none of these fields comes from it,
++        # and the dialog has to be able to describe the recipe regardless.
++        _comfyui_unreachable(monkeypatch)
++        pic = _upload_one(client, "full.png", _recipe_png_bytes(FULL_GRAPH, (9, 9, 90)))
++
++        r = client.get(f"{API}/comfyui/pictures/{pic}/recipe")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        assert body["source"] == "comfyui"
++        assert body["positive_prompt"] == "a castle on a hill"
++        assert body["negative_prompt"] == "blurry, watermark"
++        assert body["settings"] == {
++            "steps": 25,
++            "cfg": 7.5,
++            "sampler_name": "euler",
++            "scheduler": "normal",
++            "denoise": 1.0,
++        }
++        assert body["models"] == ["sd_xl_base_1.0.safetensors"]
++        assert [(s["node_id"], s["strengths"]) for s in body["lora_slots"]] == [
++            ("5", {"model": 0.8, "clip": 0.6})
++        ]
++
++    def test_a_graph_with_no_sampler_settings_reports_none_not_a_guess(
++        self, env, monkeypatch
++    ):
++        server, client, pic_id = env
++        _comfyui_unreachable(monkeypatch)
++        # RECIPE_GRAPH's sampler names no conditioning and no cfg/scheduler.
++        body = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe").json()
++        assert body["negative_prompt"] is None
++        assert body["settings"] == {"steps": 20}
++
++    def test_an_a1111_picture_answers_from_its_infotext(self, env, monkeypatch):
++        server, client, _ = env
++        _comfyui_unreachable(monkeypatch)
++        pic = _upload_one(
++            client, "a1111.png", _a1111_png_bytes(A1111_PARAMETERS, (200, 40, 40))
++        )
++
++        r = client.get(f"{API}/comfyui/pictures/{pic}/recipe")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        # Readable, but not submittable to ComfyUI: there is no graph to run.
++        assert body["available"] is False
++        assert body["reason"] == "a1111"
++        assert body["source"] == "a1111"
++        assert body["positive_prompt"] == "a castle on a hill"
++        assert body["negative_prompt"] == "blurry, watermark"
++        assert body["seed"] == 4242
++        # The Recipe tab shows the seed from `seed_text`, as on the ComfyUI
++        # branches. Without it an A1111 picture showed no seed at all.
++        assert body["seed_text"] == "4242"
++        assert body["models"] == ["sd_xl_base_1.0.safetensors"]
++        assert body["loras"] == ["example-style.safetensors"]
++        assert [s["strengths"] for s in body["lora_slots"]] == [{"model": 0.8}]
++        # No node is named: the reduction's ids are in no graph, and there is
++        # no replay to send one back to.
++        assert [s["node_id"] for s in body["lora_slots"]] == [None]
++        # A value that is wholly a number is reported as one, so `steps` is a
++        # number on BOTH branches rather than a string on this one; anything
++        # else stays the text A1111 wrote.
++        assert body["settings"] == {
++            "steps": 25,
++            "sampler": "Euler a",
++            "cfg_scale": 7,
++            "size": "512x768",
++        }
++        # The consent fields are about what would execute, and nothing would.
++        assert body["node_classes"] == []
++        assert body["node_count"] == 0
++
++    def test_a_picture_with_neither_is_still_no_prompt_chunk(self, env, monkeypatch):
++        """The control: the A1111 branch must not answer for a plain photo."""
++        server, client, _ = env
++        _comfyui_unreachable(monkeypatch)
++        buf = io.BytesIO()
++        Image.new("RGB", (256, 256), (7, 7, 7)).save(buf, format="PNG")
++        pic = _upload_one(client, "plain.png", buf.getvalue())
++
++        body = client.get(f"{API}/comfyui/pictures/{pic}/recipe").json()
++        assert body["reason"] == "no_prompt_chunk"
++        assert body["source"] == "comfyui"
++
++    def test_the_workflow_id_is_the_workflow_of_the_variants_topology(
++        self, env, monkeypatch
++    ):
++        """Automatic by its core, and a manual placement wins; the card key
++        is internal and never on the wire (#1623)."""
++        server, client, pic_id = env
++        _comfyui_unreachable(monkeypatch)
++        structural = _card_picture(server, pic_id, "key-alpha", CORE_OTHER)
++
++        body = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe").json()
++        assert body["workflow_id"] == auto_workflow_id(CORE_OTHER, "")
++        assert "workflow_key" not in body
++
++        topology = server.hub.fetchone(
++            "SELECT topology_hash FROM workflow_variant WHERE structural_hash = ?",
++            (structural,),
++        )["topology_hash"]
++        with server.hub.transaction() as conn:
++            conn.execute(
++                "INSERT OR IGNORE INTO workflow_group (workflow_id, kind) "
++                "VALUES (?, 'manual')",
++                (MANUAL_ID,),
++            )
++            conn.execute(
++                "INSERT OR REPLACE INTO workflow_group_member "
++                "(topology_hash, workflow_id) VALUES (?, ?)",
++                (topology, MANUAL_ID),
++            )
++        try:
++            body = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe").json()
++            assert body["workflow_id"] == MANUAL_ID
++        finally:
++            with server.hub.transaction() as conn:
++                conn.execute(
++                    "DELETE FROM workflow_group_member WHERE workflow_id = ?",
++                    (MANUAL_ID,),
++                )
++                conn.execute(
++                    "DELETE FROM workflow_group WHERE workflow_id = ?", (MANUAL_ID,)
++                )
++
++    def test_a_picture_the_hub_has_no_workflow_for_gets_no_id(self, env):
++        """The other direction: the read reports a workflow, never invents one."""
++        server, _client, _pic_id = env
++        assert comfyui_module._picture_workflow(server, 10**9)["workflow_id"] is None
++
++
++class TestPictureListWorkflowFilters:
++    """Both directions: the workflow's own pictures, and nobody else's."""
++
++    def _two_carded_pictures(
++        self, server, client, beta_core: str = CORE_SHARED
++    ) -> tuple[int, int]:
++        alpha = _upload_one(
++            client, "alpha.png", _recipe_png_bytes(FULL_GRAPH, (1, 2, 3))
++        )
++        beta = _upload_one(
++            client, "beta.png", _a1111_png_bytes(A1111_PARAMETERS, (3, 2, 1))
++        )
++        _card_picture(server, alpha, "key-alpha", CORE_SHARED)
++        _card_picture(server, beta, "key-beta", beta_core)
++        return alpha, beta
++
++    def _ids(self, client, query: str) -> set[int]:
++        r = client.get(f"{API}/pictures{query}")
++        assert r.status_code == 200, r.text
++        return {p["id"] for p in r.json()}
++
++    def test_a_workflow_lists_its_own_pictures_and_only_those(self, env):
++        server, client, pic_id = env
++        alpha, beta = self._two_carded_pictures(server, client, CORE_OTHER)
++
++        assert self._ids(client, "?workflow=" + auto_workflow_id(CORE_SHARED, "")) == {
++            alpha
++        }
++        assert self._ids(client, "?workflow=" + auto_workflow_id(CORE_OTHER, "")) == {
++            beta
++        }
++        # The control: without the filter all three are there, so the two
++        # assertions above are narrowing rather than describing an empty grid.
++        assert {alpha, beta, pic_id} <= self._ids(client, "")
++
++    def test_several_workflows_list_any_of_their_pictures(self, env):
++        """`workflow` is repeatable and OR'd (#1797), like `comfyui_model`."""
++        server, client, pic_id = env
++        alpha, beta = self._two_carded_pictures(server, client, CORE_OTHER)
++        shared = auto_workflow_id(CORE_SHARED, "")
++        other = auto_workflow_id(CORE_OTHER, "")
++
++        assert self._ids(client, f"?workflow={shared}&workflow={other}") == {
++            alpha,
++            beta,
++        }
++        # One that matches nothing takes nothing away from the other.
++        assert self._ids(
++            client, f"?workflow={shared}&workflow=auto:{_core('nobody')}"
++        ) == {alpha}
++        assert pic_id not in self._ids(client, f"?workflow={shared}&workflow={other}")
++
++    def test_an_automatic_workflow_lists_every_card_sharing_its_core_hash(self, env):
++        server, client, _pic_id = env
++        alpha, beta = self._two_carded_pictures(server, client)
++
++        assert self._ids(client, "?workflow=" + auto_workflow_id(CORE_SHARED, "")) == {
++            alpha,
++            beta,
++        }
++
++    def test_a_manual_group_lists_the_topologies_it_holds(self, env):
++        """Placed by hand, a topology leaves its automatic workflow."""
++        server, client, _pic_id = env
++        alpha, beta = self._two_carded_pictures(server, client)
++        topology = server.hub.fetchone(
++            "SELECT topology_hash FROM workflow_variant WHERE workflow_key = ?",
++            ("key-alpha",),
++        )["topology_hash"]
++        with server.hub.transaction() as conn:
++            conn.execute(
++                "INSERT OR IGNORE INTO workflow_group (workflow_id, kind) "
++                "VALUES (?, 'manual')",
++                (MANUAL_ID,),
++            )
++            conn.execute(
++                "INSERT OR REPLACE INTO workflow_group_member "
++                "(topology_hash, workflow_id) VALUES (?, ?)",
++                (topology, MANUAL_ID),
++            )
++        try:
++            assert self._ids(client, f"?workflow={MANUAL_ID}") == {alpha}
++            assert self._ids(
++                client, "?workflow=" + auto_workflow_id(CORE_SHARED, "")
++            ) == {beta}
++            assert self._ids(
++                client,
++                f"?workflow={MANUAL_ID}&workflow=" + auto_workflow_id(CORE_SHARED, ""),
++            ) == {alpha, beta}
++        finally:
++            with server.hub.transaction() as conn:
++                conn.execute(
++                    "DELETE FROM workflow_group_member WHERE workflow_id = ?",
++                    (MANUAL_ID,),
++                )
++                conn.execute(
++                    "DELETE FROM workflow_group WHERE workflow_id = ?", (MANUAL_ID,)
++                )
++
++    def test_a_workflow_combines_with_the_model_filter(self, env):
++        """Filtering a workflow's pictures by a recipe value (#1623): the two
++        narrow each other, as every pair of filters on this route does.
++
++        The env picture loads the same checkpoint but is in another workflow,
++        so the model filter alone lists it and the pair must not; beta is in
++        the workflow but its A1111 infotext is not a ComfyUI model record, so
++        the workflow alone lists it and the pair must not either.
++        """
++        server, client, pic_id = env
++        alpha, beta = self._two_carded_pictures(server, client)
++        model = "sd_xl_base_1.0.safetensors"
++
++        assert {pic_id, alpha} <= self._ids(client, f"?comfyui_model={model}")
++        assert beta in self._ids(
++            client, "?workflow=" + auto_workflow_id(CORE_SHARED, "")
++        )
++        assert self._ids(
++            client,
++            "?workflow="
++            + auto_workflow_id(CORE_SHARED, "")
++            + f"&comfyui_model={model}",
++        ) == {alpha}
++        assert (
++            self._ids(
++                client,
++                "?workflow="
++                + auto_workflow_id(CORE_SHARED, "")
++                + "&comfyui_model=nobody.safetensors",
++            )
++            == set()
++        )
++
++    def test_the_resolved_parameter_name_is_not_reachable_from_the_query(self, env):
++        """`Picture.find` declares it now, so a client must not be able to send it.
++
++        Unpopped it reaches `PredicateFilter` as a bare string and 500s on its
++        `List[str]`. It could never widen anything - it only adds an IN - but a
++        reachable 500 is its own bug.
++        """
++        server, client, pic_id = env
++
++        r = client.get(f"{API}/pictures?workflow_structural_hashes=abc")
++        assert r.status_code == 200, r.text
++        assert pic_id in {p["id"] for p in r.json()}, "and it filtered nothing"
++
++    def test_an_empty_parameter_is_a_filter_not_the_absence_of_one(self, env):
++        """`?workflow=` names no workflow, so it must not answer with everything."""
++        server, client, _pic_id = env
++        self._two_carded_pictures(server, client)
++
++        assert self._ids(client, "?workflow=") == set()
++
++    def test_a_workflow_nothing_was_made_with_lists_nothing(self, env):
++        """The direction that fails open if the empty list reads as no filter."""
++        server, client, _ = env
++        self._two_carded_pictures(server, client)
++
++        assert self._ids(client, f"?workflow=auto:{_core('nobody')}") == set()
++        assert self._ids(client, "?workflow=key-alpha") == set()
++        # The old parameters are gone: neither filters anything any more.
++        assert self._ids(client, "?workflow_key=key-alpha") == self._ids(client, "")
++
++
++class TestTheReadOnlyWorkflowListing:
++    """`GET /pictures/workflows` (#1616): the workflows behind what a token sees.
++
++    Both directions on one token pair: a set-scoped READ token gets only its
++    set's workflow and count, and the unscoped READ token, which the Connect
++    dialog mints, gets every one.
++    """
++
++    def _setup(self, server, client):
++        alpha = _upload_one(
++            client, "alpha.png", _recipe_png_bytes(FULL_GRAPH, (1, 2, 3))
++        )
++        beta = _upload_one(
++            client, "beta.png", _a1111_png_bytes(A1111_PARAMETERS, (3, 2, 1))
++        )
++        _card_picture(server, alpha, "key-alpha", CORE_SHARED)
++        _card_picture(server, beta, "key-beta", CORE_OTHER)
++        r = client.post(f"{API}/picture_sets", json={"name": "WorkflowScope"})
++        assert r.status_code == 200, r.text
++        set_id = r.json()["picture_set"]["id"]
++        r = client.post(f"{API}/picture_sets/{set_id}/members/{alpha}")
++        assert r.status_code == 200, r.text
++        return alpha, beta, set_id
++
++    def _reader(self, server, client, **scope) -> TestClient:
++        r = client.post(
++            f"{API}/users/me/token",
++            json={"description": "workflow listing", "scope": "READ", **scope},
++        )
++        assert r.status_code == 200, r.text
++        reader = TestClient(server.api)
++        reader.headers.update({"Authorization": f"Bearer {r.json()['token']}"})
++        return reader
++
++    def _listing(self, reader) -> dict[str, dict]:
++        r = reader.get(f"{API}/pictures/workflows")
++        assert r.status_code == 200, r.text
++        return {w["workflow_id"]: w for w in r.json()}
++
++    def test_a_set_token_sees_its_own_workflows_and_the_reader_sees_all(
++        self, env, monkeypatch
++    ):
++        server, client, _pic_id = env
++        alpha, beta, set_id = self._setup(server, client)
++        shared = auto_workflow_id(CORE_SHARED, "")
++        other = auto_workflow_id(CORE_OTHER, "")
++        # Nothing here may reach ComfyUI or any other host. Every HTTP client
++        # the app uses resolves through getaddrinfo first; patching connect
++        # instead hangs Windows, whose event-loop socketpair is a real connect.
++        # A model host is let by: the server's own background work may be
++        # fetching a model at this moment.
++        dialled = []
++        real = socket.getaddrinfo
++
++        def refuse(host, *args, **kwargs):
++            if isinstance(host, str) and _is_model_host(host):
++                return real(host, *args, **kwargs)
++            dialled.append(host)
++            raise OSError(f"test refuses to resolve {host}")
++
++        monkeypatch.setattr(socket, "getaddrinfo", refuse)
++        with __import__("contextlib").suppress(OSError):
++            socket.getaddrinfo("raw.githubusercontent.com", 443)
++
++        scoped = self._listing(
++            self._reader(
++                server, client, resource_type="picture_set", resource_id=set_id
++            )
++        )
++        assert set(scoped) == {shared}
++        assert scoped[shared]["picture_count"] == 1
++        [variant] = scoped[shared]["variants"]
++        assert variant == {
++            "picture_count": 1,
++            "example_picture_id": alpha,
++            "loras": [{"node_id": "5", "name": "example-style"}],
++        }
++
++        everything = self._listing(self._reader(server, client))
++        assert {shared, other} <= set(everything)
++        assert everything[other]["picture_count"] == 1
++        # An A1111 file has no graph to read LoRAs off.
++        assert everything[other]["variants"][0]["example_picture_id"] == beta
++        assert everything[other]["variants"][0]["loras"] is None
++        assert dialled == []
++
++        # The scope's other door stays shut: the owner-only listing refuses
++        # an unscoped READ token, which this route answers.
++        reader = self._reader(server, client)
++        assert reader.get(f"{API}/workflows").status_code == 403
++
++    def test_out_of_scope_and_deleted_pictures_never_count(self, env):
++        """A workflow shared across the scope's edge counts only its own side."""
++        server, client, _pic_id = env
++        alpha, _beta, set_id = self._setup(server, client)
++        # Outside the set, on the set's own workflow.
++        gamma = _upload_one(
++            client, "gamma.png", _recipe_png_bytes(FULL_GRAPH, (9, 8, 7))
++        )
++        _card_picture(server, gamma, "key-alpha", CORE_SHARED)
++        shared = auto_workflow_id(CORE_SHARED, "")
++        scoped = self._reader(
++            server, client, resource_type="picture_set", resource_id=set_id
++        )
++        reader = self._reader(server, client)
++
++        assert self._listing(reader)[shared]["picture_count"] == 2
++        assert self._listing(scoped)[shared]["picture_count"] == 1
++        assert self._listing(scoped)[shared]["variants"][0]["example_picture_id"] == (
++            alpha
++        )
++
++        # Deleted, it leaves every listing.
++        assert client.delete(f"{API}/pictures/{gamma}").status_code == 200
++        assert self._listing(reader)[shared]["picture_count"] == 1
++
++    def test_a_scope_with_no_pictures_lists_nothing(self, env):
++        server, client, _pic_id = env
++        self._setup(server, client)
++        r = client.post(f"{API}/picture_sets", json={"name": "Empty"})
++        empty = r.json()["picture_set"]["id"]
++        reader = self._reader(
++            server, client, resource_type="picture_set", resource_id=empty
++        )
++        assert self._listing(reader) == {}
++
++    def test_the_route_resolves_and_is_declared_scope_aware(self, env):
++        """A dead path would 403 a READ token just as a refusal does."""
++        server, _client, _pic_id = env
++        assert ("GET", f"{API}/pictures/workflows") in api_endpoint_set(server.api)
++        policy = ROUTE_POLICIES[("GET", f"{API}/pictures/workflows")]
++        assert policy.policy is AccessPolicy.SCOPED_LIST and policy.scope_aware
++
++
++class TestTheFieldsThatCannotBeRendered:
++    """Pure functions, no server: what a crafted file must not be able to do."""
++
++    def test_an_a1111_weight_that_is_not_a_finite_number_gives_no_strength(self):
++        """`<lora:x:inf>` parses as a float and cannot be rendered.
++
++        `allow_nan=False` is the renderer's default, so reporting it would turn
++        the read into a 500 for a share-token holder. A weight that is not a
++        single finite number gives nothing rather than something of another
++        shape - `strengths` is numbers on both branches or it is absent.
++        """
++        for weight in ("inf", "-inf", "nan", "0.8,0.5", "", None, "heavy"):
++            assert comfyui_module._a1111_strengths(weight) == {}, weight
++        assert comfyui_module._a1111_strengths("0.8") == {"model": 0.8}
++
++    def test_the_workflow_filter_fails_closed_when_the_hub_cannot_answer(self):
++        """A filter that cannot be resolved lists nothing, never everything.
++
++        The dangerous direction: widening a grid that was asked for one
++        workflow back to the whole library reads as the filter working.
++        """
++        from pixlstash.routes.pictures._listing import _resolve_workflow_filter
++
++        class _NoHub:
++            hub = None
++
++        class _BrokenHub:
++            class hub:  # noqa: N801 - a stand-in, not a class being defined
++                @staticmethod
++                def fetchall(*_a, **_kw):
++                    raise sqlite3.OperationalError("the hub is not answering")
++
++        assert _resolve_workflow_filter(_NoHub(), {"workflow": "k"}) == []
++        assert _resolve_workflow_filter(_BrokenHub(), {"workflow": "k"}) == []
++        # The control: no filter asked for is still no filter, not an empty one.
++        assert _resolve_workflow_filter(_NoHub(), {}) is None
++
++
++def _lock_input(server, pic_id: int, input_id: int, pixel_sha: str):
++    """Record that *pic_id*'s run loaded *input_id* at node 7, position 0.
++
++    The ``generation`` row is merged rather than inserted: the workflow scan has
++    already written one for a picture whose file carries an API prompt graph,
++    which is every picture in this module.
++    """
++
++    def write(session):
++        session.merge(Generation(picture_id=pic_id, seed="12345"))
++        session.commit()
++        session.merge(
++            GenerationInput(
++                picture_id=pic_id,
++                node_ref="7",
++                position=0,
++                pixel_sha=pixel_sha,
++                input_picture_id=input_id,
++            )
++        )
++        session.commit()
++
++    server.vault.db.run_task(write)
++
++
++def _bin(server, picture_id: int):
++    def write(session):
++        picture = session.get(Picture, picture_id)
++        picture.deleted = True
++        session.add(picture)
++        session.commit()
++
++    server.vault.db.run_task(write)
++
++
++def test_the_recipe_read_carries_the_models_settings_and_topology(env):
++    server, client, pic_id = env
++    _shelf_checkpoint(server)
++    # Before the request, not after: see `_topology_hash`.
++    topology = _topology_hash(server, pic_id)
++
++    r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++    assert r.status_code == 200, r.text
++    body = r.json()
++
++    slots = {slot["name"]: slot for slot in body["model_slots"]}
++    assert set(slots) == {"sd_xl_base_1.0.safetensors"}
++    assert slots["sd_xl_base_1.0.safetensors"]["model_id"] == _shelf_model_id(server)
++    # Matched by name, so it is a file called that and nothing stronger.
++    assert slots["sd_xl_base_1.0.safetensors"]["verified"] is False
++
++    assert body["settings"] == {"steps": 20}
++    # The graph's bytes are the OTHER route's job now: one read says what the
++    # picture was made with, the other hands over what ComfyUI can open.
++    assert "workflow" not in body
++    graph = client.get(f"{API}/comfyui/pictures/{pic_id}/workflow").json()
++    assert graph["workflow"]["4"]["class_type"] == "CheckpointLoaderSimple"
++    # And the key the "Open in Workflows" link navigates by, which the scan
++    # wrote when it filed this picture.
++    assert body["topology_hash"] == topology
++    # An import is not lineage: nothing ran here, so no `generation_input` row
++    # exists and none is invented.
++    assert body["inputs"] == []
++
++
++def test_the_resolution_lock_names_what_a_run_loaded_until_it_is_gone(env):
++    """Both states in one environment: a `Server` boot is the expensive part of
++    this module and neither half needs its own."""
++    server, client, pic_id = env
++    input_id = _second_picture(client)
++    _lock_input(server, pic_id, input_id, "d" * 64)
++
++    r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++    assert r.status_code == 200, r.text
++    assert r.json()["inputs"] == [
++        {
++            "node_ref": "7",
++            "position": 0,
++            "pixel_sha": "d" * 64,
++            "input_picture_id": input_id,
++        }
++    ]
++
++    # Deleting the source does not unmake what was made from it - but the grid
++    # can no longer show it, so the id must not be offered as if it could.
++    _bin(server, input_id)
++    r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++    assert r.status_code == 200, r.text
++    row = r.json()["inputs"][0]
++    assert row["input_picture_id"] is None and row["pixel_sha"] == "d" * 64
++
++
++def test_a_scoped_token_is_served_the_graph_but_never_the_library(env):
++    """The filename and the strength are in the graph it is already being
++    served. Which row of the owner's shelf that file is, and which OTHER
++    picture a run loaded, are not - the second is an id the gate refuses this
++    token on every other route, plus a content hash of it."""
++    server, client, pic_id = env
++    _shelf_checkpoint(server)
++    input_id = _second_picture(client)
++    _lock_input(server, pic_id, input_id, "d" * 64)
++
++    r = client.post(
++        f"{API}/users/me/token",
++        json={
++            "description": "recipe scope probe",
++            "scope": "READ",
++            "resource_type": "picture",
++            "resource_id": pic_id,
++            # A link that removes generation data is refused the recipe (#3143).
++            "strip_metadata": False,
++        },
++    )
++    assert r.status_code == 200, r.text
++    scoped = TestClient(server.api)
++    scoped.headers.update({"Authorization": f"Bearer {r.json()['token']}"})
++
++    # The positive control: the credential is live and in scope for this route,
++    # so what it does NOT get below is a refusal rather than a dead token.
++    r = scoped.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++    assert r.status_code == 200, r.text
++    scoped_body = r.json()
++    slot = scoped_body["model_slots"][0]
++    assert slot["name"] == "sd_xl_base_1.0.safetensors"
++    assert slot["model_id"] is None and slot["verified"] is False
++    assert scoped_body["inputs"] == []
++
++    # And the control on the other side: this token really is refused that
++    # picture everywhere else, which is what makes serving its id here a leak.
++    assert scoped.get(f"{API}/pictures/{input_id}/metadata").status_code == 403
++
++    # The owner, on the same picture, does get both - over-blocking would be
++    # its own regression.
++    owner_body = client.get(
++        f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false"
++    ).json()
++    assert owner_body["model_slots"][0]["model_id"] == _shelf_model_id(server)
++    assert owner_body["inputs"][0]["input_picture_id"] == input_id
++
++
++def test_a_scoped_token_is_not_told_where_the_owners_comfyui_is(env, monkeypatch):
++    """The reason a pre-flight went unchecked names the owner's ComfyUI address."""
++    server, client, pic_id = env
++    _comfyui_unreachable(monkeypatch)
++    address = comfyui_module._comfyui_url(None)
++    scoped = bearer_client(
++        server,
++        mint_read_token(
++            client,
++            "recipe address probe",
++            resource_type="picture",
++            resource_id=pic_id,
++            strip_metadata=False,
++        ),
++    )
++
++    r = scoped.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++    assert r.status_code == 200, r.text
++    assert r.json()["preflight"]["checked"] is False
++    # The whole body: the pre-flight, the LoRA chain and the loader plan each
++    # carry the reason.
++    assert address not in r.text, "a share link was told the address"
++
++    owner = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe").json()
++    assert address in owner["preflight"]["error"]
++
++
++def test_a_scoped_token_has_the_owners_comfyui_asked_nothing(env, monkeypatch):
++    """What the owner's ComfyUI lists says which of the graph's nodes and
++    models it lacks. Wrong if a share link's read asks it."""
++    server, client, pic_id = env
++    asked = []
++
++    def fetch(url):
++        asked.append(url)
++        return dict(OBJECT_INFO)
++
++    monkeypatch.setattr(comfyui_module, "fetch_object_info", fetch)
++    scoped = bearer_client(
++        server,
++        mint_read_token(
++            client,
++            "recipe preflight probe",
++            resource_type="picture",
++            resource_id=pic_id,
++            strip_metadata=False,
++        ),
++    )
++
++    r = scoped.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++    assert r.status_code == 200, r.text
++    assert asked == []
++    assert r.json()["preflight"]["checked"] is False
++    # The recipe itself is read off the file and still served.
++    assert r.json()["node_classes"] == EXPECTED_CLASSES
++
++    owner = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe").json()
++    assert owner["preflight"]["checked"] is True
++    assert len(asked) == 1
++
++
++def test_the_lightbox_read_asks_comfyui_nothing(env, monkeypatch):
++    """`?preflight=false` is the whole reason one read can serve both callers.
++
++    The Recipe tab re-reads on every filmstrip step, so a ComfyUI round-trip per
++    arrow-key is not affordable; the Remix dialog keeps the pre-flight because
++    it is about to run the thing. Asserted by making the call explode: if the
++    route still reaches for `/object_info`, this test says so.
++    """
++    _server, client, pic_id = env
++    asked = []
++
++    def boom(url):
++        asked.append(url)
++        raise AssertionError("the lightbox read must not ask ComfyUI anything")
++
++    monkeypatch.setattr(comfyui_module, "fetch_object_info", boom)
++
++    r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++    assert r.status_code == 200, r.text
++    assert asked == []
++    # And it says so rather than implying the graph passed a check it skipped.
++    assert r.json()["preflight"]["checked"] is False
++
++    # The control: the default still asks, so the flag is doing the work and
++    # the Remix dialog's pre-flight has not been quietly switched off.
++    _comfyui_reachable(monkeypatch)
++    r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe")
++    assert r.status_code == 200, r.text
++    assert r.json()["preflight"]["checked"] is True
++
++
++# ── The editor graph ────────────────────────────────────────────────────────
++#
++# A ComfyUI picture does not always carry the API `prompt` chunk: a file
++# exported from the editor, or re-saved by a node that writes only `workflow`,
++# carries the editor's own serialisation instead. Those pictures used to answer
++# `no_prompt_chunk` - the same answer as a holiday photo - and so lost their
++# whole recipe and the offer to run it again.
++#
++# They are now converted against ComfyUI's own `/object_info`, exactly or not
++# at all. The conversion itself is covered in
++# `tests/test_comfyui_ui_graph_conversion.py`; what is asserted here is the
++# route's half: that the picture answers like an API-chunk one when the
++# rebuild works, that it still fills in the recipe and names the reason when it
++# does not, and that a run submits the rebuilt graph rather than the file's.
++
++# Declares the wiring as well as the widgets, so the rebuilt graph is a real
++# graph and not a set of loose values.
++EDITOR_OBJECT_INFO = {
++    "CheckpointLoaderSimple": {
++        "input": {"required": {"ckpt_name": [["sd_xl_base_1.0.safetensors"], {}]}},
++        "input_order": {"required": ["ckpt_name"]},
++    },
++    "CLIPTextEncode": {
++        "input": {"required": {"text": ["STRING", {"multiline": True}]}},
++        "input_order": {"required": ["text"]},
++    },
++    "KSampler": {
++        "input": {
++            "required": {
++                "model": ["MODEL", {}],
++                "seed": ["INT", {"default": 0, "control_after_generate": True}],
++                "steps": ["INT", {"default": 20}],
++                "positive": ["CONDITIONING", {}],
++            }
++        },
++        "input_order": {"required": ["model", "seed", "steps", "positive"]},
++    },
++    "SaveImage": {
++        "input": {
++            "required": {
++                "images": ["IMAGE", {}],
++                "filename_prefix": ["STRING", {}],
++            }
++        },
++        "input_order": {"required": ["images", "filename_prefix"]},
++    },
++}
++
++# The same picture as RECIPE_GRAPH, in the editor's serialisation: widgets in a
++# positional array with the control-after-generate row between the seed and the
++# steps, and wires in a link table.
++EDITOR_GRAPH = {
++    "last_node_id": 9,
++    "last_link_id": 3,
++    "nodes": [
++        {
++            "id": 4,
++            "type": "CheckpointLoaderSimple",
++            "mode": 0,
++            "inputs": [],
++            "outputs": [{"name": "MODEL", "type": "MODEL", "links": [1]}],
++            "widgets_values": ["sd_xl_base_1.0.safetensors"],
++        },
++        {
++            "id": 6,
++            "type": "CLIPTextEncode",
++            "mode": 0,
++            "inputs": [],
++            "outputs": [{"name": "CONDITIONING", "type": "CONDITIONING", "links": [2]}],
++            "widgets_values": ["a cat in a hat"],
++        },
++        {
++            "id": 3,
++            "type": "KSampler",
++            "mode": 0,
++            "inputs": [
++                {"name": "model", "type": "MODEL", "link": 1},
++                {"name": "positive", "type": "CONDITIONING", "link": 2},
++            ],
++            "outputs": [{"name": "LATENT", "type": "LATENT", "links": [3]}],
++            "widgets_values": [12345, "randomize", 20],
++        },
++        {
++            "id": 9,
++            "type": "SaveImage",
++            "mode": 0,
++            "inputs": [{"name": "images", "type": "IMAGE", "link": 3}],
++            "outputs": [],
++            "widgets_values": ["ComfyUI"],
++        },
++    ],
++    "links": [
++        [1, 4, 0, 3, 0, "MODEL"],
++        [2, 6, 0, 3, 1, "CONDITIONING"],
++        [3, 3, 0, 9, 0, "IMAGE"],
++    ],
++}
++
++# What the editor graph above must rebuild into, in full. Asserted whole rather
++# than field by field: the failure this guards against is a value landing on
++# the wrong input, which a spot-check of two fields would not see.
++EXPECTED_REBUILD = {
++    "4": {
++        "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"},
++        "class_type": "CheckpointLoaderSimple",
++        "_meta": {"title": "CheckpointLoaderSimple"},
++    },
++    "6": {
++        "inputs": {"text": "a cat in a hat"},
++        "class_type": "CLIPTextEncode",
++        "_meta": {"title": "CLIPTextEncode"},
++    },
++    "3": {
++        "inputs": {
++            "model": ["4", 0],
++            "seed": 12345,
++            "steps": 20,
++            "positive": ["6", 0],
++        },
++        "class_type": "KSampler",
++        "_meta": {"title": "KSampler"},
++    },
++    "9": {
++        "inputs": {"images": ["3", 0], "filename_prefix": "ComfyUI"},
++        "class_type": "SaveImage",
++        "_meta": {"title": "SaveImage"},
++    },
++}
++
++
++def _editor_png_bytes(
++    graph: dict, colour: tuple[int, int, int], parameters: str | None = None
++) -> bytes:
++    """A PNG carrying *graph* in the ``workflow`` chunk and nothing else.
++
++    Deliberately no ``prompt`` chunk: this is the file the whole section is
++    about, and adding one would let the route answer from it instead.
++
++    ``parameters`` adds A1111 infotext beside the editor graph. Real files do
++    carry both - several "save with metadata" nodes write it - and that
++    combination is the one where the picture's STORED topology describes a
++    reading the Recipe tab is not showing.
++    """
++    img = Image.new("RGB", (256, 256), colour)
++    meta = PngInfo()
++    meta.add_text("workflow", json.dumps(graph))
++    if parameters is not None:
++        meta.add_text("parameters", parameters)
++    buf = io.BytesIO()
++    img.save(buf, format="PNG", pnginfo=meta)
++    return buf.getvalue()
++
++
++def _stored_topology(server, pic_id: int) -> str | None:
++    """The picture's own `workflow_topology_hash`, waited for.
++
++    The extraction pass is asynchronous, and the point of the test that uses
++    this is that the column holds a value the read must NOT report - so a null
++    read here would make that test pass for the wrong reason.
++    """
++    for _ in range(120):
++        pics = server.vault.db.run_immediate_read_task(
++            Picture.find, id=pic_id, select_fields=["id", "workflow_topology_hash"]
++        )
++        value = getattr(pics[0], "workflow_topology_hash", None) if pics else None
++        if value:
++            return value
++        time.sleep(0.5)
++    return None
++
++
++@pytest.fixture(scope="module")
++def editor_env():
++    """A server holding one picture whose only graph is the editor's.
++
++    Module-scoped: standing the server up costs more than every assertion in
++    this section put together, and none of them changes the picture it yields.
++    Two of them import a SECOND picture into it, which is why the assertions
++    here name ids rather than counting rows.
++    """
++    temp_dir = tempfile.TemporaryDirectory()
++    config_path = os.path.join(temp_dir.name, "server-config.json")
++    with open(config_path, "w") as fh:
++        fh.write(json.dumps({"port": 8000}))
++    server = Server(config_path)
++    server.__enter__()
++    try:
++        client = TestClient(server.api, raise_server_exceptions=True)
++        r = client.post(
++            f"{API}/login",
++            json={"username": "owner", "password": "example-owner-password"},
++        )
++        assert r.status_code == 200, r.text
++        files = [
++            (
++                "file",
++                (
++                    "editor-only.png",
++                    _editor_png_bytes(EDITOR_GRAPH, (40, 160, 90)),
++                    "image/png",
++                ),
++            )
++        ]
++        st = upload_pictures_and_wait(client, files, timeout_s=60)
++        assert st["status"] == "completed", st
++        r = client.get(f"{API}/pictures")
++        assert r.status_code == 200, r.text
++        picture_ids = [p["id"] for p in r.json()]
++        assert picture_ids, "The editor-graph picture did not import"
++        yield server, client, picture_ids[0]
++    finally:
++        server.__exit__(None, None, None)
++        temp_dir.cleanup()
++        gc.collect()
++
++
++def _editor_comfyui_reachable(monkeypatch):
++    monkeypatch.setattr(
++        comfyui_module, "fetch_object_info", lambda url: dict(EDITOR_OBJECT_INFO)
++    )
++
++
++class TestAnEditorGraphIsRecognised:
++    def test_it_answers_like_a_picture_that_carried_the_api_chunk(
++        self, editor_env, monkeypatch
++    ):
++        _server, client, pic_id = editor_env
++        _editor_comfyui_reachable(monkeypatch)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        # Not `no_prompt_chunk`, which is what this picture used to answer.
++        assert body["available"] is True, body
++        assert body["reason"] is None
++        assert body["source"] == "comfyui"
++        assert body["converted_from_editor_graph"] is True
++        assert body["conversion_problems"] == []
++        # Named for the chunk it came out of, so a reader can tell a rebuilt
++        # graph from the one ComfyUI executed.
++        assert body["summary"] == "Editor Workflow · 4 nodes"
++        assert body["positive_prompt"] == "a cat in a hat"
++        assert body["seed"] == 12345
++        assert body["seed_text"] == "12345"
++        assert body["settings"]["steps"] == 20
++        assert body["models"] == ["sd_xl_base_1.0.safetensors"]
++        assert body["node_classes"] == EXPECTED_CLASSES
++        assert body["seed_inputs"], "a rebuilt graph must still offer a new seed"
++        # The map was read to REBUILD the graph, not to judge it. `?preflight=
++        # false` asked for no check, and a verdict from a map up to a minute
++        # old is not one this answer may report as made.
++        assert body["preflight"]["checked"] is False
++
++    def test_the_editor_read_does_ask_comfyui_even_with_preflight_off(
++        self, editor_env, monkeypatch
++    ):
++        """The one exception to `?preflight=false` costing no network.
++
++        Without `/object_info` there is nothing to report about an editor
++        graph at all - not merely nothing to judge - so the flag cannot switch
++        this read off. Asserted rather than assumed, because the sibling test
++        above asserts the opposite for an API-chunk picture and the two
++        contracts have to be told apart.
++        """
++        _server, client, pic_id = editor_env
++        asked = []
++
++        def counted(url):
++            asked.append(url)
++            return dict(EDITOR_OBJECT_INFO)
++
++        monkeypatch.setattr(comfyui_module, "fetch_object_info", counted)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++        assert r.status_code == 200, r.text
++        assert len(asked) == 1
++        # And the second read is served from the cache, which is what makes
++        # walking the filmstrip affordable.
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++        assert r.status_code == 200, r.text
++        assert len(asked) == 1, "the map must be reused, not re-fetched per step"
++
++    def test_a_rebuild_that_cannot_be_exact_still_reports_the_recipe(
++        self, editor_env, monkeypatch
++    ):
++        """The distinction the whole change turns on.
++
++        "Nothing here was made in ComfyUI" and "this is a ComfyUI picture
++        PixlStash cannot hand back to ComfyUI" are two different answers, and
++        only the second one is true of this file.
++        """
++        _server, client, pic_id = editor_env
++        partial = {
++            k: v for k, v in EDITOR_OBJECT_INFO.items() if k != "CheckpointLoaderSimple"
++        }
++        monkeypatch.setattr(comfyui_module, "fetch_object_info", lambda url: partial)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        assert body["available"] is False
++        assert body["reason"] == "editor_graph"
++        assert body["source"] == "comfyui"
++        assert body["converted_from_editor_graph"] is False
++        # Both: the class this ComfyUI does not have, and the input that is
++        # therefore wired to nothing. Each names a different thing to look at.
++        assert body["conversion_problems"] == [
++            "this ComfyUI has no node class 'CheckpointLoaderSimple'",
++            "KSampler (node 3) has its 'model' input wired to something that "
++            "does not run",
++        ]
++        # The recipe itself is still there: read off the editor graph, which is
++        # what the file actually says.
++        assert body["summary"] == "Editor Workflow · 4 nodes · 3 links"
++        assert body["positive_prompt"] == "a cat in a hat"
++        assert body["models"] == ["sd_xl_base_1.0.safetensors"]
++
++    def test_an_unreachable_comfyui_is_a_refusal_not_a_guess(
++        self, editor_env, monkeypatch
++    ):
++        _server, client, pic_id = editor_env
++        _comfyui_unreachable(monkeypatch)
++        r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++        assert r.status_code == 200, r.text
++        body = r.json()
++        # **Its own reason.** "This workflow cannot be rebuilt" and "start
++        # ComfyUI" send the reader to two different places, and the first read
++        # as permanent when it was said about the second.
++        assert body["reason"] == "comfyui_unreachable"
++        assert body["conversion_problems"] == [
++            "PixlStash does not know which nodes ComfyUI has"
++        ]
++        assert body["positive_prompt"] == "a cat in a hat"
++
++    def test_a_graph_this_comfyui_cannot_read_keeps_the_other_reason(
++        self, editor_env, monkeypatch
++    ):
++        """The control for the split above: a reachable ComfyUI that is missing
++        a node pack is a fact about the file, not about the machine."""
++        _server, client, pic_id = editor_env
++        partial = {
++            k: v for k, v in EDITOR_OBJECT_INFO.items() if k != "CheckpointLoaderSimple"
++        }
++        monkeypatch.setattr(comfyui_module, "fetch_object_info", lambda url: partial)
++        body = client.get(
++            f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false"
++        ).json()
++        assert body["reason"] == "editor_graph"
++
++    def test_a_comfyui_that_is_down_is_not_asked_again_per_arrow_key(
++        self, editor_env, monkeypatch
++    ):
++        """The failure is cached too, and that is an availability rule.
++
++        `OBJECT_INFO_TIMEOUT_S` is 15 seconds and this route is synchronous, so
++        a ComfyUI that is merely not running would otherwise hold one worker
++        thread per filmstrip step for 15 seconds each - enough presses and
++        nothing else in the API gets a thread.
++        """
++        _server, client, pic_id = editor_env
++        attempts = []
++
++        def boom(url):
++            attempts.append(url)
++            raise RuntimeError(f"Could not reach ComfyUI at {url}")
++
++        monkeypatch.setattr(comfyui_module, "fetch_object_info", boom)
++        for _ in range(4):
++            r = client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++            assert r.status_code == 200, r.text
++            assert r.json()["reason"] == "comfyui_unreachable"
++        assert len(attempts) == 1, "a ComfyUI that is down must be asked once"
++
++        # The control: forgetting the cache asks again, so the caching is what
++        # made the count 1 and not some other refusal short-circuiting it.
++        comfyui_module._forget_cached_object_info()
++        client.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++        assert len(attempts) == 2
++
++    def test_a_scoped_token_has_the_owners_comfyui_asked_nothing(
++        self, editor_env, monkeypatch
++    ):
++        """Wrong if a share link's read of an editor graph has the owner's
++        ComfyUI asked which nodes it has."""
++        server, client, pic_id = editor_env
++        asked = []
++
++        def counted(url):
++            asked.append(url)
++            return dict(EDITOR_OBJECT_INFO)
++
++        monkeypatch.setattr(comfyui_module, "fetch_object_info", counted)
++        scoped = bearer_client(
++            server,
++            mint_read_token(
++                client,
++                "editor recipe probe",
++                resource_type="picture",
++                resource_id=pic_id,
++                strip_metadata=False,
++            ),
++        )
++
++        r = scoped.get(f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false")
++        assert r.status_code == 200, r.text
++        assert asked == []
++        body = r.json()
++        assert body["available"] is False
++        assert body["positive_prompt"] == "a cat in a hat"
++        # A share read never asks ComfyUI, so its problem line claims no failed ask.
++        assert body["conversion_problems"] == [
++            "PixlStash does not know which nodes ComfyUI has"
++        ]
++
++        owner = client.get(
++            f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false"
++        ).json()
++        assert owner["converted_from_editor_graph"] is True
++        assert len(asked) == 1
++
++
++def test_cached_readers_arriving_together_fetch_the_map_once(monkeypatch):
++    """Selecting a workflow asks several routes at once, on a cold cache too.
++
++    Each used to read the map for itself; now the first reads it and the rest
++    wait for its answer, which is the one object the cache holds.
++    """
++    fetches = []
++
++    def slow(url):
++        fetches.append(url)
++        # Long enough that every thread below is asking before this answers.
++        time.sleep(0.2)
++        return {"KSampler": {}}
++
++    monkeypatch.setattr(comfyui_module, "fetch_object_info", slow)
++    url = "http://127.0.0.1:8188"
++    with ThreadPoolExecutor(max_workers=4) as pool:
++        answers = list(
++            pool.map(
++                lambda _: comfyui_module._read_object_info(url, cached=True),
++                range(4),
++            )
++        )
++    assert answers == [({"KSampler": {}}, None)] * 4
++    assert len(fetches) == 1, fetches
++
++
++def test_a_read_made_now_is_the_callers_own_and_never_the_cached_map(monkeypatch):
++    """A run edits the map it is handed, so it is never the one being drawn from.
++
++    The control for the cached readers sharing one object: a read without
++    ``cached`` neither takes that object nor leaves its own in its place.
++    """
++    monkeypatch.setattr(
++        comfyui_module, "fetch_object_info", lambda url: {"KSampler": {}}
++    )
++    url = "http://127.0.0.1:8188"
++    drawn = comfyui_module._read_object_info(url, cached=True)[0]
++    mine = comfyui_module._read_object_info(url)[0]
++    assert mine is not drawn
++    mine["Edited"] = {}
++    assert comfyui_module._read_object_info(url, cached=True)[0] is drawn
++    assert "Edited" not in drawn
++
++
++class TestTheOpenLinkNamesTheWorkflowOnScreen:
++    """`topology_hash` is what the Recipe tab's *Open* navigates by.
++
++    It has to name the graph the tab is SHOWING. The stored
++    `picture.workflow_topology_hash` does not: the extraction pass writes it
++    from the API `prompt` chunk or from A1111 infotext, and an editor-graph
++    picture answered from neither - so Open sent the reader to a workflow they
++    were never shown, or was not offered at all.
++    """
++
++    def test_it_is_the_rebuilt_graph_s_own_topology(self, editor_env, monkeypatch):
++        _server, client, pic_id = editor_env
++        _editor_comfyui_reachable(monkeypatch)
++        body = client.get(
++            f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false"
++        ).json()
++        assert body["converted_from_editor_graph"] is True
++        # Keyed by the ordinary API path, so it is the SAME value the same
++        # workflow saved in API format would report - which is what makes Open
++        # land on the card those siblings are on.
++        assert body["topology_hash"] == api_topology_hash(EXPECTED_REBUILD)
++        # And it is offered at all, which is what the button's `v-if` needs.
++        assert body["topology_hash"]
++
++    def test_a_refused_rebuild_still_names_its_editor_graph(
++        self, editor_env, monkeypatch
++    ):
++        _server, client, pic_id = editor_env
++        partial = {k: v for k, v in EDITOR_OBJECT_INFO.items() if k != "KSampler"}
++        monkeypatch.setattr(comfyui_module, "fetch_object_info", lambda url: partial)
++        body = client.get(
++            f"{API}/comfyui/pictures/{pic_id}/recipe?preflight=false"
++        ).json()
++        assert body["reason"] == "editor_graph"
++        # No rebuild to key, so the editor serialisation is keyed directly.
++        assert body["topology_hash"] == ui_topology_hash(EDITOR_GRAPH)
++
++    def test_it_is_never_the_topology_of_the_a1111_text_beside_it(
++        self, editor_env, monkeypatch
++    ):
++        """The case that made Open open nothing.
++
++        This file carries BOTH an editor graph and A1111 infotext. The
++        extraction pass files the A1111 reduction, so the picture's stored
++        topology is that reduction's - a different workflow from the one the
++        Recipe tab draws. Following it lands the reader nowhere useful.
++        """
++        _server, client, _pic_id = editor_env
++        _editor_comfyui_reachable(monkeypatch)
++        both = _upload_one(
++            client,
++            "editor-and-a1111.png",
++            _editor_png_bytes(EDITOR_GRAPH, (70, 30, 120), A1111_PARAMETERS),
++        )
++        stored = _stored_topology(_server, both)
++        body = client.get(
++            f"{API}/comfyui/pictures/{both}/recipe?preflight=false"
++        ).json()
++        # The tab is showing the editor graph, so that is what Open must name.
++        assert body["converted_from_editor_graph"] is True
++        assert body["topology_hash"] == api_topology_hash(EXPECTED_REBUILD)
++        # The control: the column really does hold something else, so this test
++        # is about a substitution that happens and not about two nulls.
++        assert stored is not None
++        assert body["topology_hash"] != stored
++
++
++def test_a_scoped_token_cannot_ask_which_projects_exist(env, monkeypatch):
++    """The recipe read checks a pack loader's project only for the owner.
++
++    A share link reads this route, and an answer that turned on whether
++    project N exists would tell it about projects outside its scope.
++    """
++    server, client, _pic_id = env
++    _comfyui_reachable(monkeypatch)
++
++    def write(session):
++        project = Project(name="Recipe probe 1521")
++        session.add(project)
++        session.commit()
++        return project.id
++
++    project_id = server.vault.db.run_task(write)
++    graph = json.loads(json.dumps(RECIPE_GRAPH))
++    graph["10"] = {
++        "class_type": "PixlStashProjectLoader",
++        "inputs": {"pixlstash_project": f"Recipe probe 1521 #{project_id}"},
++    }
++    pic = _upload_one(client, "probe.png", _recipe_png_bytes(graph, (7, 8, 9)))
++
++    # The owner: the project exists, so the variant is offered.
++    body = client.get(f"{API}/comfyui/pictures/{pic}/recipe").json()
++    assert body["available"] is True, body
++
++    r = client.post(
++        f"{API}/users/me/token",
++        json={
++            "description": "project probe",
++            "scope": "READ",
++            "resource_type": "picture",
++            "resource_id": pic,
++            "strip_metadata": False,
++        },
++    )
++    assert r.status_code == 200, r.text
++    scoped = TestClient(server.api)
++    scoped.headers.update({"Authorization": f"Bearer {r.json()['token']}"})
++    r = scoped.get(f"{API}/comfyui/pictures/{pic}/recipe")
++    assert r.status_code == 200, r.text
++    # The same answer an absent project would get: nothing to tell them apart.
++    assert r.json()["available"] is False
++    assert [n["why"] for n in r.json()["pixlstash_nodes"]] == ["not_in_library"]
++
++    # The picture list names its library to the owner and to nobody else
++    # (#1912): a share link has no use for it.
++    r = client.get(f"{API}/pictures")
++    assert r.headers["X-PixlStash-Library"] == server.vault.library_uuid
++    r = scoped.get(f"{API}/pictures")
++    assert r.status_code == 200, r.text
++    assert "X-PixlStash-Library" not in r.headers
+diff --git a/tests/test_zz_scrap_new.py b/tests/test_zz_scrap_new.py
+new file mode 100644
+index 0000000000..ce01c260a7
+--- /dev/null
++++ b/tests/test_zz_scrap_new.py
+@@ -0,0 +1,1311 @@
++"""Import must SEE the Scrapheap, and restore a match rather than re-import it.
++
++``Picture.find`` defaults ``include_deleted=False``, and the one-shot import
++called it that way, so a scrapheaped picture was invisible to import dedup:
++re-importing a file whose picture sits in the Scrapheap created a brand-new
++second row while the original was still there. A bulk "Keep cover only" cleanup
++puts hundreds of pictures in the Scrapheap in one gesture, all of them copies of
++files the user still has on disk, so the next import would silently undo the
++cleanup and roughly double the bytes.
++
++These tests pin both directions:
++
++* a scrapheaped match is NOT imported again, is reported in its own bucket, and
++  is restored: re-importing a file means the user wants that picture back;
++* a genuinely new file still imports: over-matching is its own regression;
++* a permanently purged (and ledgered) file is not resurrected: with no row left
++  there is nothing to match, so a deliberate re-import is a NEW picture;
++* the buckets are disjoint and sum to the file total, on every path.
++"""
++
++from datetime import datetime, timezone
++import io
++import os
++import tempfile
++import time
++from types import SimpleNamespace
++
++import pytest
++from fastapi.testclient import TestClient
++from PIL import Image
++from sqlalchemy import update
++from sqlmodel import select
++
++from pixlstash.db_models import (
++    DeletedFileLog,
++    Picture,
++    PictureProjectMember,
++    PictureSet,
++    PictureSetMember,
++    Tag,
++)
++from pixlstash.database import _compute_picture_metadata_hash
++from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
++from pixlstash.server import Server
++from pixlstash.services import import_dedup_service, scrapheap_service
++from pixlstash.services.comfyui_service import _import_comfyui_outputs
++from pixlstash.services.import_dedup_service import _has_fine_timestamps
++from pixlstash.services.library_settings_service import set_caption_sync
++from pixlstash.tasks import TaskType
++from pixlstash.tasks import picture_import_task
++from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
++from pixlstash.utils.image_processing.image_utils import ImageUtils
++from tests.authz_guard import no_spa_fallback  # noqa: F401
++
++
++API = "/api/v1"
++
++pytestmark = pytest.mark.usefixtures("no_spa_fallback")
++
++
++def _png_bytes(color=(100, 149, 237)) -> bytes:
++    img = Image.new("RGB", (48, 48), color=color)
++    buf = io.BytesIO()
++    img.save(buf, format="PNG")
++    return buf.getvalue()
++
++
++def _bmp_bytes(color=(100, 149, 237), size=(48, 48)) -> bytes:
++    """Uncompressed images make equal/different byte-size cases deterministic."""
++    img = Image.new("RGB", size, color=color)
++    buf = io.BytesIO()
++    img.save(buf, format="BMP")
++    return buf.getvalue()
++
++
++@pytest.fixture
++def owner_server():
++    """A fresh Server with a claimed owner account and an authed client."""
++    with tempfile.TemporaryDirectory() as tmp:
++        config_path = os.path.join(tmp, "server-config.json")
++        with Server(config_path) as srv:
++            client = TestClient(srv.api, raise_server_exceptions=True)
++            r = client.post(
++                f"{API}/login",
++                json={"username": "owner", "password": "example-owner-password"},
++            )
++            assert r.status_code == 200, r.text
++            yield srv, client
++
++
++# ---------------------------------------------------------------------------
++# Helpers: the two import paths
++# ---------------------------------------------------------------------------
++
++
++def _wait_for_stage(client, staging_id, target=("completed", "failed"), timeout_s=30):
++    deadline = time.time() + timeout_s
++    last = None
++    while time.time() < deadline:
++        r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
++        assert r.status_code == 200, r.text
++        last = r.json()
++        if last["stage"] in target:
++            return last
++        time.sleep(0.1)
++    raise AssertionError(f"Staging {staging_id} did not reach {target}: {last}")
++
++
++def _staging_import(client, files):
++    """Run the streaming-staging import over ``files`` and return its status."""
++    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
++        "staging_id"
++    ]
++    r = client.post(
++        f"{API}/pictures/import/staging/{staging_id}/files",
++        files=[("file", (name, data, "image/png")) for name, data in files],
++    )
++    assert r.status_code == 200, r.text
++    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
++    assert r.status_code == 200, r.text
++    return _wait_for_stage(client, staging_id, target=("completed",))
++
++
++def _wait_for_import_task(client, task_id, timeout_s=30):
++    deadline = time.time() + timeout_s
++    last = None
++    while time.time() < deadline:
++        r = client.get(f"{API}/pictures/import/status", params={"task_id": task_id})
++        assert r.status_code == 200, r.text
++        last = r.json()
++        if last["status"] in ("completed", "failed"):
++            return last
++        time.sleep(0.1)
++    raise AssertionError(f"Import task {task_id} did not finish: {last}")
++
++
++def _one_shot_import(client, files):
++    """Run the one-shot ``POST /pictures/import`` and return its final status."""
++    r = client.post(
++        f"{API}/pictures/import",
++        files=[("file", (name, data, "image/png")) for name, data in files],
++    )
++    assert r.status_code == 200, r.text
++    return _wait_for_import_task(client, r.json()["task_id"])
++
++
++def _picture_ids(srv, deleted=None):
++    def _do(session):
++        query = select(Picture.id)
++        if deleted is not None:
++            query = query.where(Picture.deleted.is_(deleted))
++        return list(session.exec(query).all())
++
++    return sorted(int(i) for i in srv.vault.db.run_task(_do))
++
++
++def _row_count(srv) -> int:
++    return srv.vault.db.run_task(lambda s: s.query(Picture).count())
++
++
++def _scrapheap(client, picture_id):
++    r = client.delete(f"{API}/pictures/{picture_id}")
++    assert r.status_code == 200, r.text
++    return r.json()
++
++
++def _purge_forever(client, ids):
++    """Preview → redeem the confirm token → delete forever."""
++    r = client.post(f"{API}/pictures/scrapheap/delete-preview", json={"ids": ids})
++    assert r.status_code == 200, r.text
++    token = r.json()["confirm_token"]
++    r = client.request(
++        "DELETE",
++        f"{API}/pictures/scrapheap",
++        json={"ids": ids, "confirm_token": token, "include_protected": True},
++    )
++    assert r.status_code == 200, r.text
++    return r.json()
++
++
++# ---------------------------------------------------------------------------
++# The bug: a scrapheaped match must not become a second row
++# ---------------------------------------------------------------------------
++
++
++def test_staging_reimport_of_scrapheaped_picture_creates_no_second_row(owner_server):
++    """Streaming-staging path: the match is reported in its own bucket."""
++    srv, client = owner_server
++    data = _png_bytes(color=(11, 22, 33))
++
++    status = _staging_import(client, [("a.png", data)])
++    assert status["imported_count"] == 1, status
++    original_id = _picture_ids(srv)[0]
++
++    _scrapheap(client, original_id)
++    assert _picture_ids(srv, deleted=True) == [original_id]
++
++    status = _staging_import(client, [("a-again.png", data)])
++    assert status["imported_count"] == 0, status
++    # NOT an ordinary duplicate: a distinct outcome the user can act on.
++    assert status["duplicate_count"] == 0, status
++    assert status["scrapheaped_count"] == 1, status
++    assert status["scrapheaped_picture_ids"] == [original_id], status
++
++    assert _row_count(srv) == 1, "The scrapheaped picture must not be duplicated"
++    assert _picture_ids(srv, deleted=False) == [original_id], (
++        "Re-importing a scrapheaped picture must restore it"
++    )
++
++
++def test_one_shot_reimport_of_scrapheaped_picture_creates_no_second_row(owner_server):
++    """One-shot ``POST /pictures/import``: the path that carried the bug."""
++    srv, client = owner_server
++    data = _png_bytes(color=(44, 55, 66))
++
++    status = _one_shot_import(client, [("a.png", data)])
++    assert status["imported_count"] == 1, status
++    original_id = _picture_ids(srv)[0]
++
++    _scrapheap(client, original_id)
++
++    status = _one_shot_import(client, [("a-again.png", data)])
++    assert status["imported_count"] == 0, status
++    assert status["duplicate_count"] == 0, status
++    assert status["scrapheaped_count"] == 1, status
++    assert status["scrapheaped_picture_ids"] == [original_id], status
++    assert [entry["status"] for entry in status["results"]] == ["scrapheaped"], status
++
++    assert _row_count(srv) == 1, "The scrapheaped picture must not be duplicated"
++    assert _picture_ids(srv, deleted=False) == [original_id], (
++        "Re-importing a scrapheaped picture must restore it"
++    )
++
++
++# ---------------------------------------------------------------------------
++# The other direction: over-matching is its own regression
++# ---------------------------------------------------------------------------
++
++
++def test_new_file_still_imports_next_to_a_scrapheaped_match(owner_server):
++    """A genuinely new file must still import while a sibling matches the heap."""
++    srv, client = owner_server
++    old = _png_bytes(color=(1, 2, 3))
++    fresh = _png_bytes(color=(250, 240, 230))
++
++    _staging_import(client, [("old.png", old)])
++    original_id = _picture_ids(srv)[0]
++    _scrapheap(client, original_id)
++
++    status = _staging_import(client, [("old-again.png", old), ("fresh.png", fresh)])
++    assert status["imported_count"] == 1, status
++    assert status["scrapheaped_count"] == 1, status
++    assert status["duplicate_count"] == 0, status
++    assert status["failed_count"] == 0, status
++    assert _row_count(srv) == 2, "The new file must still become a picture"
++    assert len(_picture_ids(srv, deleted=False)) == 2
++
++
++def test_buckets_are_disjoint_and_sum_to_the_file_total(owner_server):
++    """new + live duplicate + scrapheaped match, in one batch."""
++    srv, client = owner_server
++    live = _png_bytes(color=(9, 9, 9))
++    heaped = _png_bytes(color=(80, 80, 80))
++    fresh = _png_bytes(color=(200, 30, 30))
++
++    _staging_import(client, [("live.png", live), ("heaped.png", heaped)])
++    ids = _picture_ids(srv)
++    heaped_id = srv.vault.db.run_task(
++        lambda s: s.exec(
++            select(Picture.id).where(Picture.original_file_name == "heaped.png")
++        ).first()
++    )
++    assert heaped_id in ids
++    _scrapheap(client, heaped_id)
++
++    status = _staging_import(
++        client,
++        [("live2.png", live), ("heaped2.png", heaped), ("fresh.png", fresh)],
++    )
++    assert status["imported_count"] == 1, status
++    assert status["duplicate_count"] == 1, status
++    assert status["scrapheaped_count"] == 1, status
++    assert status["failed_count"] == 0, status
++    assert (
++        status["imported_count"]
++        + status["duplicate_count"]
++        + status["scrapheaped_count"]
++        + status["failed_count"]
++        + (status["cancelled_count"] or 0)
++        == status["total"]
++        == 3
++    ), status
++
++
++def test_one_shot_buckets_sum_to_the_file_total(owner_server):
++    """Same arithmetic on the one-shot path (imported + duplicate + scrapheaped)."""
++    srv, client = owner_server
++    live = _png_bytes(color=(7, 7, 7))
++    heaped = _png_bytes(color=(70, 70, 70))
++    fresh = _png_bytes(color=(170, 30, 30))
++
++    _one_shot_import(client, [("live.png", live), ("heaped.png", heaped)])
++    heaped_id = srv.vault.db.run_task(
++        lambda s: s.exec(
++            select(Picture.id).where(Picture.original_file_name == "heaped.png")
++        ).first()
++    )
++    _scrapheap(client, heaped_id)
++
++    status = _one_shot_import(
++        client,
++        [("live2.png", live), ("heaped2.png", heaped), ("fresh.png", fresh)],
++    )
++    assert status["imported_count"] == 1, status
++    assert status["duplicate_count"] == 1, status
++    assert status["scrapheaped_count"] == 1, status
++    assert (
++        status["imported_count"]
++        + status["duplicate_count"]
++        + status["scrapheaped_count"]
++        == status["total"]
++        == 3
++    ), status
++
++
++# ---------------------------------------------------------------------------
++# Edge cases settled deliberately
++# ---------------------------------------------------------------------------
++
++
++def test_several_copies_of_one_scrapheaped_picture_count_per_file(owner_server):
++    """Counts are per FILE; the restored ids are per PICTURE."""
++    srv, client = owner_server
++    data = _png_bytes(color=(123, 45, 67))
++
++    _staging_import(client, [("a.png", data)])
++    original_id = _picture_ids(srv)[0]
++    _scrapheap(client, original_id)
++
++    status = _staging_import(
++        client, [("a1.png", data), ("a2.png", data), ("a3.png", data)]
++    )
++    assert status["scrapheaped_count"] == 3, status
++    assert status["scrapheaped_picture_ids"] == [original_id], status
++    assert status["imported_count"] == 0 and status["duplicate_count"] == 0, status
++    assert _row_count(srv) == 1
++    assert _picture_ids(srv, deleted=False) == [original_id]
++
++
++def test_purged_and_ledgered_file_imports_as_new_and_is_not_resurrected(owner_server):
++    """Delete-forever removes the row, so a re-import is a NEW picture."""
++    srv, client = owner_server
++    data = _png_bytes(color=(210, 105, 30))
++
++    _staging_import(client, [("gone.png", data)])
++    original_id = _picture_ids(srv)[0]
++    original_path = srv.vault.db.run_task(
++        lambda s: s.get(Picture, original_id).file_path
++    )
++    _scrapheap(client, original_id)
++    outcome = _purge_forever(client, [original_id])
++    assert outcome["deleted_count"] == 1, outcome
++    assert _row_count(srv) == 0
++
++    ledger_before = srv.vault.db.run_task(lambda s: s.query(DeletedFileLog).count())
++    assert ledger_before >= 1, "the purge must have written the permanent-delete ledger"
++
++    status = _staging_import(client, [("gone.png", data)])
++    # Nothing to match and nothing to restore: the ledger stops a SNAPSHOT
++    # RESTORE resurrecting the destroyed row, not the owner re-importing a file
++    # they still have.
++    assert status["scrapheaped_count"] == 0, status
++    assert status["duplicate_count"] == 0, status
++    assert status["imported_count"] == 1, status
++
++    new_ids = _picture_ids(srv)
++    assert len(new_ids) == 1
++    # SQLite hands the emptied table's rowid back out, so identity is judged on
++    # the vault file, not on the integer id: a resurrected row would carry the
++    # destroyed picture's path, a fresh import gets its own uuid.
++    fresh = srv.vault.db.run_task(lambda s: s.get(Picture, new_ids[0]))
++    assert fresh.file_path != original_path, (
++        "the purged row must not come back; this is a new picture"
++    )
++    assert fresh.deleted is False
++    assert (
++        srv.vault.db.run_task(lambda s: s.query(DeletedFileLog).count())
++        == ledger_before
++    ), "a fresh import must not retract the permanent-deletion ledger"
++
++
++def test_live_row_wins_over_a_scrapheaped_row_with_the_same_hash(owner_server):
++    """Both rows can exist (the old bug made them). A live match is a duplicate."""
++    srv, client = owner_server
++    data = _png_bytes(color=(15, 240, 90))
++
++    _staging_import(client, [("a.png", data)])
++    live_id = _picture_ids(srv)[0]
++
++    # Forge the pre-fix state: a second, soft-deleted row with the same content.
++    def _clone_as_deleted(session):
++        live = session.get(Picture, live_id)
++        clone = Picture(
++            file_path=live.file_path,
++            pixel_sha=live.pixel_sha,
++            size_bytes=live.size_bytes,
++            deleted=True,
++        )
++        session.add(clone)
++        session.commit()
++        session.refresh(clone)
++        return clone.id
++
++    heaped_id = srv.vault.db.run_task(_clone_as_deleted)
++
++    status = _staging_import(client, [("a-again.png", data)])
++    assert status["duplicate_count"] == 1, status
++    assert status["scrapheaped_count"] == 0, status
++    assert status["scrapheaped_picture_ids"] == [], status
++    assert _row_count(srv) == 2, "no third row"
++    assert _picture_ids(srv, deleted=True) == [heaped_id]
++
++
++def test_scrapheaped_member_of_a_locked_set_is_still_matched(owner_server):
++    """A lock freezes edits and destruction, not the fact that content exists.
++
++    Detection must not consult locks: hiding the match would put the re-imported
++    copy back on disk, which is the exact doubling this change exists to stop.
++    """
++    srv, client = owner_server
++    data = _png_bytes(color=(60, 20, 180))
++
++    _staging_import(client, [("a.png", data)])
++    original_id = _picture_ids(srv)[0]
++    _scrapheap(client, original_id)
++
++    def _lock_set_around(session, picture_id):
++        picture_set = PictureSet(name="frozen")
++        session.add(picture_set)
++        session.commit()
++        session.refresh(picture_set)
++        session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture_id))
++        picture_set.locked = True
++        session.add(picture_set)
++        session.commit()
++        return picture_set.id
++
++    srv.vault.db.run_task(_lock_set_around, original_id)
++
++    status = _staging_import(client, [("a-again.png", data)])
++    assert status["scrapheaped_count"] == 1, status
++    assert status["scrapheaped_picture_ids"] == [original_id], status
++    assert _row_count(srv) == 1
++
++
++def test_scrapheaped_stack_member_refolds_when_the_import_restores_it(owner_server):
++    """A stacked match is re-folded into its stack ordering by the restore."""
++    srv, client = owner_server
++    leader = _png_bytes(color=(5, 5, 5))
++    member = _png_bytes(color=(6, 6, 6))
++
++    _staging_import(client, [("leader.png", leader), ("member.png", member)])
++
++    leader_id, member_id = _picture_ids(srv)
++    r = client.post(f"{API}/stacks", json={"picture_ids": [leader_id, member_id]})
++    assert r.status_code == 200, r.text
++    stack_id = srv.vault.db.run_task(lambda s: s.get(Picture, leader_id).stack_id)
++    assert stack_id is not None
++    _scrapheap(client, member_id)
++
++    status = _staging_import(client, [("member-again.png", member)])
++    assert status["scrapheaped_count"] == 1, status
++    assert status["scrapheaped_picture_ids"] == [member_id], status
++    assert _row_count(srv) == 2, "no third row inside the stack"
++    assert _picture_ids(srv, deleted=False) == [leader_id, member_id]
++
++    positions = srv.vault.db.run_task(
++        lambda s: {
++            int(p.id): p.stack_position
++            for p in s.exec(select(Picture).where(Picture.stack_id == stack_id)).all()
++        }
++    )
++    assert set(positions) == {leader_id, member_id}
++    assert sorted(positions.values()) == [0, 1], (
++        f"restore must re-fold the member into the stack ordering: {positions}"
++    )
++
++
++# ---------------------------------------------------------------------------
++# The restore is the shipped one: recorded, and undoable
++# ---------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("importer", ["staging", "one_shot"])
++def test_import_restore_is_one_undoable_operation(owner_server, importer):
++    """Undoing the import's restore puts the picture back in the Scrapheap."""
++    srv, client = owner_server
++    run_import = _staging_import if importer == "staging" else _one_shot_import
++    data = _png_bytes(color=(33, 99, 200))
++
++    run_import(client, [("a.png", data)])
++    original_id = _picture_ids(srv)[0]
++    _scrapheap(client, original_id)
++
++    run_import(client, [("a-again.png", data)])
++    assert _picture_ids(srv, deleted=False) == [original_id]
++
++    r = client.get(
++        f"{API}/operations", params={"op_type": "pictures.scrapheap.restore"}
++    )
++    assert r.status_code == 200, r.text
++    assert [op["target_ids"] for op in r.json()] == [[original_id]], r.json()
++
++    r = client.post(f"{API}/operations/undo")
++    assert r.status_code == 200, r.text
++    assert _picture_ids(srv, deleted=True) == [original_id]
++
++
++def test_one_shot_restore_leaves_the_picture_as_it_was(owner_server):
++    """A restored match does not join the import's project: it comes back as it
++    was, as on the staging path (it may sit in a locked set)."""
++    srv, client = owner_server
++    data = _png_bytes(color=(150, 10, 220))
++
++    _one_shot_import(client, [("a.png", data)])
++    original_id = _picture_ids(srv)[0]
++    _scrapheap(client, original_id)
++
++    r = client.post(f"{API}/projects", json={"name": "restored-into"})
++    assert r.status_code == 200, r.text
++    project_id = r.json()["id"]
++
++    r = client.post(
++        f"{API}/pictures/import",
++        files=[("file", ("a-again.png", data, "image/png"))],
++        data={"project_id": str(project_id)},
++    )
++    assert r.status_code == 200, r.text
++    status = _wait_for_import_task(client, r.json()["task_id"])
++    assert status["scrapheaped_picture_ids"] == [original_id], status
++    assert _picture_ids(srv, deleted=False) == [original_id]
++
++    members = srv.vault.db.run_task(
++        lambda s: list(
++            s.exec(
++                select(PictureProjectMember.picture_id).where(
++                    PictureProjectMember.project_id == project_id
++                )
++            ).all()
++        )
++    )
++    assert members == []
++
++
++def test_restore_reports_only_the_pictures_it_restored(owner_server):
++    """A match purged before the restore lands is not reported as restored."""
++    srv, client = owner_server
++    _staging_import(
++        client, [("a.png", _png_bytes((1, 1, 200))), ("b.png", _png_bytes((2, 2, 201)))]
++    )
++    heaped_id, purged_id = _picture_ids(srv)
++    _scrapheap(client, heaped_id)
++    _scrapheap(client, purged_id)
++    _purge_forever(client, [purged_id])
++
++    restored = scrapheap_service.restore_pictures(srv.vault, [heaped_id, purged_id])
++    assert restored == [heaped_id]
++
++
++# ---------------------------------------------------------------------------
++# Authz: import status is owner data, not a progress counter
++#
++# Both status routes were declared ANY_TOKEN on the grounds that they return
++# "progress/stage/counts only". They do not: the completed payloads carry
++# `results[].picture_id`, `results[].file` (the vault-relative filename) and
++# `scrapheaped_picture_ids`, for pictures anywhere in the vault. A resource-
++# scoped READ token that is refused a picture's thumbnail was handed that same
++# picture's id and filename here. Both are now OWNER_ONLY at the gate.
++#
++# Both directions, on both entry points a share token has (the Authorization
++# header and the ?token= query parameter), because a gate that covered one is a
++# hole rather than a policy. The owner side is asserted on a REAL completed task
++# so this cannot pass by returning 404 to everyone.
++# ---------------------------------------------------------------------------
++
++
++def _scoped_read_token(client, srv, picture_id) -> str:
++    """A READ token scoped to a picture set holding exactly *picture_id*."""
++    r = client.post(f"{API}/picture_sets", json={"name": "shared-with-a-guest"})
++    assert r.status_code == 200, r.text
++    set_id = r.json()["picture_set"]["id"]
++
++    def add_member(session):
++        session.add(PictureSetMember(set_id=set_id, picture_id=picture_id))
++        session.commit()
++
++    srv.vault.db.run_task(add_member)
++    r = client.post(
++        f"{API}/users/me/token",
++        json={
++            "description": "share",
++            "scope": "READ",
++            "resource_type": "picture_set",
++            "resource_id": set_id,
++        },
++    )
++    assert r.status_code == 200, r.text
++    return r.json()["token"]
++
++
++def test_import_status_is_owner_only_and_leaks_no_out_of_scope_ids(owner_server):
++    """Out-of-scope (scoped READ token) → 403; the owner still reads it → 200."""
++    srv, owner = owner_server
++    r = owner.post(
++        f"{API}/pictures/import",
++        files=[
++            ("file", ("shared.png", _png_bytes((9, 9, 9)), "image/png")),
++            ("file", ("private.png", _png_bytes((77, 88, 99)), "image/png")),
++        ],
++    )
++    assert r.status_code == 200, r.text
++    task_id = r.json()["task_id"]
++    status = _wait_for_import_task(owner, task_id)
++    assert status["status"] == "completed", status
++
++    shared_id, private_id = _picture_ids(srv)
++    token = _scoped_read_token(owner, srv, shared_id)
++    scoped = TestClient(srv.api, raise_server_exceptions=True)
++
++    # The scope is real: the token reaches its own picture and not the other.
++    assert (
++        scoped.get(
++            f"{API}/pictures/{shared_id}/metadata",
++            headers={"Authorization": f"Bearer {token}"},
++        ).status_code
++        == 200
++    )
++    assert (
++        scoped.get(
++            f"{API}/pictures/{private_id}/metadata",
++            headers={"Authorization": f"Bearer {token}"},
++        ).status_code
++        == 403
++    )
++
++    # ...so it must not read the import receipt naming that same picture, on
++    # either entry point a share token has.
++    status_url = f"{API}/pictures/import/status"
++    by_header = scoped.get(
++        status_url,
++        params={"task_id": task_id},
++        headers={"Authorization": f"Bearer {token}"},
++    )
++    by_query = scoped.get(status_url, params={"task_id": task_id, "token": token})
++    for r in (by_header, by_query):
++        assert r.status_code == 403, (
++            f"a scoped READ token must not read import status, got "
++            f"{r.status_code}: {r.text}"
++        )
++        assert str(private_id) not in r.text
++
++    # The owner is not over-blocked, and the payload really is per-object data.
++    r = owner.get(f"{API}/pictures/import/status", params={"task_id": task_id})
++    assert r.status_code == 200, r.text
++    body = r.json()
++    assert {entry["picture_id"] for entry in body["results"]} == {
++        shared_id,
++        private_id,
++    }, body
++    assert all(entry.get("file") for entry in body["results"]), body
++
++
++def test_staging_status_is_owner_only_and_the_owner_still_polls_it(owner_server):
++    """Same contract on the async staging sibling, both directions."""
++    srv, owner = owner_server
++    staging_id = owner.post(f"{API}/pictures/import/staging", json={}).json()[
++        "staging_id"
++    ]
++    r = owner.post(
++        f"{API}/pictures/import/staging/{staging_id}/files",
++        files=[("file", ("a.png", _png_bytes((5, 6, 7)), "image/png"))],
++    )
++    assert r.status_code == 200, r.text
++    assert owner.post(f"{API}/pictures/import/staging/{staging_id}/commit").status_code
++    _wait_for_stage(owner, staging_id, target=("completed",))
++
++    picture_id = _picture_ids(srv)[0]
++    token = _scoped_read_token(owner, srv, picture_id)
++    scoped = TestClient(srv.api, raise_server_exceptions=True)
++    url = f"{API}/pictures/import/staging/{staging_id}/status"
++
++    r = scoped.get(url, headers={"Authorization": f"Bearer {token}"})
++    assert r.status_code == 403, r.text
++    r = scoped.get(url, params={"token": token})
++    assert r.status_code == 403, r.text
++
++    # The owner is not over-blocked: the same poll the import UI runs still works.
++    r = owner.get(url)
++    assert r.status_code == 200, r.text
++    assert r.json()["stage"] == "completed", r.json()
++
++
++# ---------------------------------------------------------------------------
++# Sampled SHA is a candidate key, never final file identity
++# ---------------------------------------------------------------------------
++
++
++def test_one_shot_same_size_sampled_collision_imports_both(owner_server, monkeypatch):
++    srv, client = owner_server
++    first = _bmp_bytes((1, 2, 3))
++    second = _bmp_bytes((4, 5, 6))
++    assert len(first) == len(second)
++    monkeypatch.setattr(
++        ImageUtils,
++        "calculate_hash_from_bytes",
++        staticmethod(lambda _data: "forced-sampled-collision"),
++    )
++
++    status = _one_shot_import(client, [("a.bmp", first), ("b.bmp", second)])
++
++    assert status["imported_count"] == 2, status
++    assert status["duplicate_count"] == 0, status
++    assert _row_count(srv) == 2
++
++
++def test_one_shot_different_size_sampled_collision_imports_both(
++    owner_server, monkeypatch
++):
++    srv, client = owner_server
++    first = _bmp_bytes((7, 8, 9), (48, 48))
++    second = _bmp_bytes((7, 8, 9), (49, 48))
++    assert len(first) != len(second)
++    monkeypatch.setattr(
++        ImageUtils,
++        "calculate_hash_from_bytes",
++        staticmethod(lambda _data: "forced-sampled-collision"),
++    )
++
++    status = _one_shot_import(client, [("a.bmp", first), ("b.bmp", second)])
++
++    assert status["imported_count"] == 2, status
++    assert status["duplicate_count"] == 0, status
++    assert _row_count(srv) == 2
++
++
++def test_full_hash_mismatch_does_not_restore_from_the_scrapheap(
++    owner_server, monkeypatch
++):
++    srv, client = owner_server
++    old = _bmp_bytes((10, 20, 30))
++    different = _bmp_bytes((30, 20, 10))
++    assert len(old) == len(different)
++    monkeypatch.setattr(
++        ImageUtils,
++        "calculate_hash_from_bytes",
++        staticmethod(lambda _data: "forced-sampled-collision"),
++    )
++
++    assert _one_shot_import(client, [("old.bmp", old)])["imported_count"] == 1
++    _scrapheap(client, _picture_ids(srv)[0])
++    status = _one_shot_import(client, [("different.bmp", different)])
++
++    assert status["imported_count"] == 1, status
++    assert status["scrapheaped_count"] == 0, status
++    assert status["scrapheaped_picture_ids"] == [], status
++    assert _row_count(srv) == 2
++
++
++def test_staging_and_comfy_batches_keep_sampled_collisions_distinct(
++    owner_server, monkeypatch
++):
++    srv, client = owner_server
++    first = _bmp_bytes((40, 50, 60))
++    second = _bmp_bytes((60, 50, 40))
++    assert len(first) == len(second)
++    monkeypatch.setattr(
++        ImageUtils,
++        "calculate_hash_from_file_path",
++        staticmethod(lambda _path: "forced-staging-collision"),
++    )
++
++    status = _staging_import(client, [("a.bmp", first), ("b.bmp", second)])
++    assert status["imported_count"] == 2, status
++    assert status["duplicate_count"] == 0, status
++
++    monkeypatch.setattr(
++        ImageUtils,
++        "calculate_hash_from_bytes",
++        staticmethod(lambda _data: "forced-comfy-collision"),
++    )
++    third = _bmp_bytes((70, 80, 90))
++    fourth = _bmp_bytes((90, 80, 70))
++    new_ids, duplicate_ids = _import_comfyui_outputs(
++        srv, [(third, ".bmp"), (fourth, ".bmp")]
++    )
++    assert len(new_ids) == 2
++    assert duplicate_ids == []
++
++    repeated_new, repeated_duplicates = _import_comfyui_outputs(
++        srv, [(third, ".bmp"), (fourth, ".bmp")]
++    )
++    assert repeated_new == []
++    assert sorted(repeated_duplicates) == sorted(new_ids)
++
++
++def test_restore_announces_exactly_the_pictures_it_restored(owner_server):
++    """The ``restored`` event names what came back; a no-op restore says nothing."""
++    srv, client = owner_server
++    _staging_import(client, [("a.png", _png_bytes((3, 3, 202)))])
++    heaped_id = _picture_ids(srv)[0]
++    _scrapheap(client, heaped_id)
++
++    emitted: list[dict] = []
++    real_notify = srv.vault.notify
++
++    def _capture(event_type, data=None):
++        if isinstance(data, dict) and data.get("change_kind") == "restored":
++            emitted.append(data)
++        return real_notify(event_type, data)
++
++    srv.vault.notify = _capture
++    try:
++        # Restore-all: no ids in the request, the real one in the event.
++        r = client.post(f"{API}/pictures/scrapheap/restore")
++        assert r.status_code == 200, r.text
++        assert [event["picture_ids"] for event in emitted] == [[heaped_id]]
++
++        emitted.clear()
++        r = client.post(
++            f"{API}/pictures/scrapheap/restore", json={"picture_ids": [heaped_id]}
++        )
++        assert r.json()["restored_count"] == 0, r.text
++        assert emitted == []
++    finally:
++        srv.vault.notify = real_notify
++
++
++# ---------------------------------------------------------------------------
++# The stored full hash: a re-import confirms without re-reading the library
++# ---------------------------------------------------------------------------
++
++# Windows never trusts a stored hash (its st_ctime is the creation time, so the
++# guard cannot see an in-place edit whose mtime was put back): every confirm
++# there reads the library file, exactly as before the column existed.
++_STORED_READS = 1 if os.name == "nt" else 0
++
++
++def _import_once(path, srv, client, data) -> str:
++    """Import *data* by *path* and return ``new`` or ``duplicate``."""
++    if path == "comfy":
++        new_ids, duplicate_ids = _import_comfyui_outputs(srv, [(data, ".png")])
++        return "new" if new_ids else "duplicate" if duplicate_ids else "neither"
++    run_import = _staging_import if path == "staging" else _one_shot_import
++    status = run_import(client, [("same.png", data)])
++    if status["imported_count"] == 1:
++        return "new"
++    return "duplicate" if status["duplicate_count"] == 1 else "neither"
++
++
++def _count_library_reads(monkeypatch, library_file):
++    """Count full-hash reads of *library_file* (not of staged/incoming files)."""
++    reads = []
++    real = ImageUtils.calculate_full_hash_from_file_path
++
++    def counting(file_path):
++        if os.path.realpath(file_path) == os.path.realpath(library_file):
++            reads.append(file_path)
++        return real(file_path)
++
++    monkeypatch.setattr(
++        ImageUtils, "calculate_full_hash_from_file_path", staticmethod(counting)
++    )
++    return reads
++
++
++def _library_file(srv, picture_id) -> str:
++    file_path = srv.vault.db.run_task(lambda s: s.get(Picture, picture_id).file_path)
++    return ImageUtils.resolve_picture_path(srv.vault.image_root, file_path)
++
++
++@pytest.mark.parametrize("path", ["staging", "one_shot", "comfy"])
++def test_reimport_confirms_from_the_stored_hash(owner_server, monkeypatch, path):
++    """New pictures store their hash; a confirm that had to read stores it too."""
++    srv, client = owner_server
++    data = _png_bytes(color=(17, 171, 71))
++
++    assert _import_once(path, srv, client, data) == "new"
++    (picture_id,) = _picture_ids(srv)
++    stored = srv.vault.db.run_task(lambda s: s.get(Picture, picture_id))
++    assert stored.full_sha == ImageUtils.calculate_full_hash_from_bytes(data)
++    assert stored.full_sha_stat
++
++    reads = _count_library_reads(monkeypatch, _library_file(srv, picture_id))
++    assert _import_once(path, srv, client, data) == "duplicate"
++    assert len(reads) == _STORED_READS, reads
++
++    # A picture from before the column: the confirm reads it once, stores what
++    # it learned, and the next re-import reads nothing.
++    def forget(session):
++        session.exec(update(Picture).values(full_sha=None, full_sha_stat=None))
++        session.commit()
++
++    srv.vault.db.run_task(forget)
++    reads.clear()
++    assert _import_once(path, srv, client, data) == "duplicate"
++    assert len(reads) == 1, reads
++    reads.clear()
++    assert _import_once(path, srv, client, data) == "duplicate"
++    assert len(reads) == _STORED_READS, reads
++    assert _row_count(srv) == 1
++
++
++@pytest.mark.skipif(os.name == "nt", reason="the stored hash is off on Windows")
++def test_library_file_edited_with_mtime_put_back_is_not_a_duplicate(owner_server):
++    """The guard sees an in-place edit that kept size, mtime and inode (ctime)."""
++    srv, client = owner_server
++    original = _bmp_bytes((120, 10, 10))
++    edited = _bmp_bytes((10, 10, 120))
++    assert len(original) == len(edited)
++
++    assert _one_shot_import(client, [("a.bmp", original)])["imported_count"] == 1
++    (picture_id,) = _picture_ids(srv)
++    library_file = _library_file(srv, picture_id)
++    stored = srv.vault.db.run_task(lambda s: s.get(Picture, picture_id))
++    assert stored.full_sha == ImageUtils.calculate_full_hash_from_bytes(original)
++
++    before = os.stat(library_file)
++    with open(library_file, "r+b") as handle:
++        handle.write(edited)
++    os.utime(library_file, ns=(before.st_atime_ns, before.st_mtime_ns))
++    after = os.stat(library_file)
++    assert (after.st_size, after.st_mtime_ns, after.st_ino) == (
++        before.st_size,
++        before.st_mtime_ns,
++        before.st_ino,
++    )
++    # ctime is the only field left to notice the edit; without this the test
++    # could pass on a clock that never ticked.
++    assert after.st_ctime_ns != before.st_ctime_ns
++
++    # The library no longer holds the original bytes, so they are new again.
++    status = _one_shot_import(client, [("a-again.bmp", original)])
++    assert status["imported_count"] == 1, status
++    assert status["duplicate_count"] == 0, status
++    assert _row_count(srv) == 2
++
++
++def test_missing_library_file_with_a_stored_hash_is_not_a_match(owner_server):
++    """A stored hash never stands in for a file that is gone."""
++    srv, client = owner_server
++    data = _png_bytes(color=(201, 13, 99))
++
++    assert _one_shot_import(client, [("a.png", data)])["imported_count"] == 1
++    (picture_id,) = _picture_ids(srv)
++    assert srv.vault.db.run_task(lambda s: s.get(Picture, picture_id).full_sha)
++    os.remove(_library_file(srv, picture_id))
++
++    status = _one_shot_import(client, [("a-again.png", data)])
++    assert status["imported_count"] == 1, status
++    assert status["duplicate_count"] == 0, status
++
++
++def test_coarse_timestamps_never_trust_a_stored_hash():
++    """FAT/exFAT-style whole-millisecond clocks fall back to reading the file."""
++    fine = 1_700_000_000_123_456_789
++    coarse = 1_700_000_000_120_000_000
++    assert _has_fine_timestamps(SimpleNamespace(st_mtime_ns=fine, st_ctime_ns=fine))
++    assert not _has_fine_timestamps(
++        SimpleNamespace(st_mtime_ns=coarse, st_ctime_ns=fine)
++    )
++    assert not _has_fine_timestamps(
++        SimpleNamespace(st_mtime_ns=fine, st_ctime_ns=coarse)
++    )
++
++
++# ---------------------------------------------------------------------------
++# The library scan indexes a written file before the import saves its row
++# ---------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("path", ["staging", "one_shot", "comfy"])
++def test_file_the_scan_indexed_first_keeps_one_row(owner_server, monkeypatch, path):
++    """An import writes the file, then saves the row; the root scan can land
++    in between. The import must adopt the scan's row, not add a second one."""
++    srv, client = owner_server
++    data = _png_bytes(color=(66, 133, 199))
++    builder = (
++        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
++    )
++    real = getattr(ImageUtils, builder)
++    scanned: list[int] = []
++
++    def scan_gets_there_first(*args, **kwargs):
++        picture = real(*args, **kwargs)
++
++        def index(session):
++            row = Picture(
++                file_path=picture.file_path,
++                pixel_sha=picture.pixel_sha,
++                size_bytes=picture.size_bytes,
++            )
++            session.add(row)
++            session.commit()
++            return row.id
++
++        scanned.append(srv.vault.db.run_task(index))
++        return picture
++
++    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
++
++    if path == "comfy":
++        new_ids, _duplicates = _import_comfyui_outputs(srv, [(data, ".png")])
++        assert new_ids == scanned
++    else:
++        run_import = _staging_import if path == "staging" else _one_shot_import
++        status = run_import(client, [("a.png", data)])
++        assert status["imported_count"] == 1, status
++
++    assert _picture_ids(srv) == scanned, "one file, one row: the scan's"
++    stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]))
++    assert stored.full_sha == ImageUtils.calculate_full_hash_from_bytes(data)
++
++
++@pytest.mark.parametrize("tagger_adds", [False, True], ids=["captions", "and-tagger"])
++def test_adopted_row_takes_the_staged_sidecar_captions(
++    owner_server, monkeypatch, tagger_adds
++):
++    """The scan's row has the pending sentinel but cannot see a sidecar that
++    sits in staging; adopting it must give it the captions instead, and keep
++    the sentinel only when the tagger also runs on captioned pictures."""
++    srv, client = owner_server
++    srv.vault._planner_work_finders.pop(TaskType.TAGGER, None)
++    srv.vault._work_planner.detach_finders((TaskType.TAGGER,))
++    set_caption_sync(srv.vault.db, tags_suffix="_tags.txt")
++    set_caption_sync(
++        srv.vault.db,
++        sync_tags=True,
++        tags_suffix=".txt",
++        tagger_adds_to_captions=tagger_adds,
++    )
++    real = ImageUtils.create_picture_from_file
++    scanned: list[int] = []
++
++    def scan_gets_there_first(*args, **kwargs):
++        picture = real(*args, **kwargs)
++
++        def index(session):
++            row = Picture(
++                file_path=picture.file_path,
++                pixel_sha=picture.pixel_sha,
++                size_bytes=picture.size_bytes,
++            )
++            session.add(row)
++            session.flush()
++            session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
++            session.commit()
++            return row.id
++
++        scanned.append(srv.vault.db.run_task(index))
++        return picture
++
++    monkeypatch.setattr(
++        ImageUtils, "create_picture_from_file", staticmethod(scan_gets_there_first)
++    )
++    status = _staging_import(
++        client,
++        [("a.png", _png_bytes(color=(12, 34, 56))), ("a.txt", b"hat, sky")],
++    )
++    assert status["imported_count"] == 1, status
++    assert _picture_ids(srv) == scanned
++
++    tags = srv.vault.db.run_task(
++        lambda s: {
++            row.tag: row.source
++            for row in s.exec(select(Tag).where(Tag.picture_id == scanned[0]))
++        }
++    )
++    expected = {"hat": "human", "sky": "human"}
++    if tagger_adds:
++        expected[TAG_PENDING_SENTINEL] = None
++    assert tags == expected, tags
++    stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]))
++    assert stored.original_file_name == "a.png"
++
++
++def _tags_of(srv, picture_ids):
++    def read(session):
++        return {
++            pid: set(session.exec(select(Tag.tag).where(Tag.picture_id == pid)))
++            for pid in picture_ids
++        }
++
++    return srv.vault.db.run_task(read)
++
++
++def _lock_in_a_set(session, picture_id):
++    picture_set = PictureSet(name="frozen", locked=True)
++    session.add(picture_set)
++    session.flush()
++    session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture_id))
++
++
++@pytest.mark.parametrize("path", ["staging", "one_shot"])
++def test_an_import_leaves_the_tags_of_a_locked_adopted_row_alone(
++    owner_server, monkeypatch, path
++):
++    """A locked set freezes its pictures' tags, the pending sentinel included,
++    so a caption does not reach a scan's row that is in one; the other adopted
++    row still takes its caption."""
++    srv, client = owner_server
++    set_caption_sync(srv.vault.db, tags_suffix="_tags.txt")
++    set_caption_sync(srv.vault.db, sync_tags=True, tags_suffix=".txt")
++    builder = (
++        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
++    )
++    real = getattr(ImageUtils, builder)
++    scanned: list[int] = []
++    locked: list[int] = []
++
++    def scan_gets_there_first(*args, **kwargs):
++        picture = real(*args, **kwargs)
++
++        def index(session):
++            row = Picture(
++                file_path=picture.file_path,
++                pixel_sha=picture.pixel_sha,
++                size_bytes=picture.size_bytes,
++            )
++            session.add(row)
++            session.flush()
++            session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
++            if not locked:
++                _lock_in_a_set(session, row.id)
++                locked.append(row.id)
++            session.commit()
++            return row.id
++
++        scanned.append(srv.vault.db.run_task(index))
++        return picture
++
++    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
++    run_import = _staging_import if path == "staging" else _one_shot_import
++    status = run_import(
++        client,
++        [
++            ("a.png", _png_bytes(color=(12, 34, 56))),
++            ("a.txt", b"hat, sky"),
++            ("b.png", _png_bytes(color=(65, 43, 21))),
++            ("b.txt", b"hat, sky"),
++        ],
++    )
++    assert status["imported_count"] == 2, status
++    assert sorted(_picture_ids(srv)) == sorted(scanned)
++
++    tags = _tags_of(srv, scanned)
++    (frozen,) = locked
++    (unlocked,) = set(scanned) - {frozen}
++    assert tags[frozen] == {TAG_PENDING_SENTINEL}, tags
++    assert tags[unlocked] == {"hat", "sky"}, tags
++
++
++def test_a_duplicate_upload_leaves_the_tags_of_a_locked_picture_alone(owner_server):
++    """A duplicate's caption replaces the picture's tags, unless a locked set
++    freezes them."""
++    srv, client = owner_server
++    set_caption_sync(srv.vault.db, tags_suffix="_tags.txt")
++    set_caption_sync(srv.vault.db, sync_tags=True, tags_suffix=".txt")
++    frozen_png = _png_bytes(color=(10, 200, 30))
++    unlocked_png = _png_bytes(color=(200, 10, 30))
++    frozen = _one_shot_import(client, [("frozen.png", frozen_png)])["results"][0][
++        "picture_id"
++    ]
++    unlocked = _one_shot_import(client, [("unlocked.png", unlocked_png)])["results"][0][
++        "picture_id"
++    ]
++
++    def tag_both_and_lock_one(session):
++        session.add(Tag(picture_id=frozen, tag="legacy"))
++        session.add(Tag(picture_id=unlocked, tag="legacy"))
++        _lock_in_a_set(session, frozen)
++        session.commit()
++
++    srv.vault.db.run_task(tag_both_and_lock_one)
++    before = _tags_of(srv, [frozen])[frozen]
++    assert "legacy" in before
++
++    status = _one_shot_import(
++        client,
++        [
++            ("frozen.png", frozen_png),
++            ("frozen.txt", b"hat, sky"),
++            ("unlocked.png", unlocked_png),
++            ("unlocked.txt", b"hat, sky"),
++        ],
++    )
++    assert status["duplicate_count"] == 2, status
++
++    tags = _tags_of(srv, [frozen, unlocked])
++    assert tags[frozen] == before, tags
++    assert tags[unlocked] == {"hat", "sky"}, tags
++
++
++@pytest.mark.parametrize("path", ["staging", "one_shot"])
++def test_adopted_row_that_already_has_its_captions_is_rehashed(
++    owner_server, monkeypatch, path
++):
++    """When the scan's row already carries every caption tag, adopting it
++    removes only the pending sentinel. The sentinel is hashed, so the stored
++    hash must not keep describing the row with it."""
++    srv, client = owner_server
++    # A background pass that writes the picture would rehash it and hide the
++    # import's own write, so none runs. Face extraction stays registered, or
++    # the import is refused, but finds nothing.
++    finders = [
++        task_type
++        for task_type in srv.vault._planner_work_finders
++        if task_type != TaskType.FACE_EXTRACTION
++    ]
++    srv.vault._work_planner.detach_finders(finders)
++    for task_type in finders:
++        srv.vault._planner_work_finders.pop(task_type)
++    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
++    set_caption_sync(srv.vault.db, sync_tags=True, tagger_adds_to_captions=False)
++    builder = (
++        "create_picture_from_file" if path == "staging" else "create_picture_from_bytes"
++    )
++    real = getattr(ImageUtils, builder)
++    scanned: list[int] = []
++
++    def scan_gets_there_first(*args, **kwargs):
++        picture = real(*args, **kwargs)
++
++        def index(session):
++            # The scan stamps the import time, as the library scan does.
++            row = Picture(
++                file_path=picture.file_path,
++                pixel_sha=picture.pixel_sha,
++                size_bytes=picture.size_bytes,
++                imported_at=datetime.now(timezone.utc),
++            )
++            session.add(row)
++            session.flush()
++            for tag in (TAG_PENDING_SENTINEL, "hat", "sky"):
++                session.add(Tag(picture_id=row.id, tag=tag))
++            session.commit()
++            return row.id
++
++        scanned.append(srv.vault.db.run_task(index))
++        return picture
++
++    monkeypatch.setattr(ImageUtils, builder, staticmethod(scan_gets_there_first))
++    run_import = _staging_import if path == "staging" else _one_shot_import
++    status = run_import(
++        client,
++        [("a.png", _png_bytes(color=(21, 43, 65))), ("a.txt", b"hat, sky")],
++    )
++    assert status["imported_count"] == 1, status
++    assert _picture_ids(srv) == scanned
++
++    def _read(session):
++        tags = set(session.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
++        stored = session.get(Picture, scanned[0]).metadata_hash
++        return tags, stored, _compute_picture_metadata_hash(session, scanned[0])
++
++    tags, stored, current = srv.vault.db.run_task(_read)
++    assert tags == {"hat", "sky"}, tags
++    assert stored in (None, current), "the stored hash still counts the sentinel"
++
++
++def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
++    """Rows are saved while the import runs, so none waits out the scan's
++    settle window; the last partial batch is saved too."""
++    srv, client = owner_server
++    monkeypatch.setattr(picture_import_task, "_INSERT_BATCH", 2)
++    real = import_dedup_service.insert_or_adopt_in_session
++    batch_sizes: list[int] = []
++
++    def counting(session, pictures):
++        batch_sizes.append(len(pictures))
++        return real(session, pictures)
++
++    monkeypatch.setattr(import_dedup_service, "insert_or_adopt_in_session", counting)
++
++    files = [(f"{i}.png", _png_bytes(color=(i, 2 * i, 3 * i))) for i in range(1, 6)]
++    status = _staging_import(client, files)
++
++    assert status["imported_count"] == 5, status
++    assert batch_sizes == [2, 2, 1], batch_sizes
++    assert len(_picture_ids(srv)) == 5
++
++
++# ---------------------------------------------------------------------------
++# What an import leaves behind for the background workers
++# ---------------------------------------------------------------------------
++
++
++def test_one_shot_import_leaves_no_face_watcher_behind(owner_server, monkeypatch):
++    """Nothing waits on a new picture's faces, so the import registers no
++    watcher for them; one left behind goes only when an extraction reports
++    that picture. The import still builds the engine on a vault without one."""
++    srv, client = owner_server
++    # Registered, or the import is refused; idle, so no extraction reports
++    # the new picture.
++    monkeypatch.setattr(MissingFaceExtractionFinder, "find_task", lambda self: None)
++    assert srv.vault._engine is None
++
++    status = _one_shot_import(client, [("watch.png", _png_bytes((9, 99, 199)))])
++
++    assert status["imported_count"] == 1, status
++    assert srv.vault._planner_watchers == {}
++    assert srv.vault._engine is not None
+diff --git a/tests/test_zz_smart_new.py b/tests/test_zz_smart_new.py
+new file mode 100644
+index 0000000000..bc479d3afe
+--- /dev/null
++++ b/tests/test_zz_smart_new.py
+@@ -0,0 +1,1191 @@
++"""Smart picture sets (#2148): sets whose members come from a saved filter.
++
++One server for the module. Every test makes its own pictures and sets and
++asserts on their ids, and each rule names a tag no other test uses, so what
++earlier tests left behind does not matter. Background workers are off so no
++tagger rewrites the seeded tags; the refresh is called directly, except in the
++tests of when a library event schedules it.
++"""
++
++import json
++import logging
++import os
++import re
++import tempfile
++import threading
++import time
++import uuid
++
++import numpy as np
++import pytest
++from fastapi.testclient import TestClient
++from sqlalchemy import event
++from sqlmodel import select
++
++from pixlstash.db_models import (
++    Face,
++    Operation,
++    Picture,
++    PictureProjectMember,
++    PictureSet,
++    PictureSetMember,
++    Project,
++    Tag,
++)
++from pixlstash.event_types import EventType
++from pixlstash.server import Server
++from pixlstash.services.project_membership_service import set_picture_set_projects
++from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
++from pixlstash.utils.service import smart_set_refresher
++from pixlstash.utils.service.filter_helpers import narrow_project_fields
++from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
++
++
++@pytest.fixture(scope="module")
++def env():
++    with tempfile.TemporaryDirectory() as temp_dir:
++        os.makedirs(os.path.join(temp_dir, "images"), exist_ok=True)
++        config_path = os.path.join(temp_dir, "server-config.json")
++        with open(config_path, "w") as f:
++            json.dump({"port": 8000, "disable_background_workers": True}, f)
++        with Server(config_path) as server:
++            client = TestClient(server.api)
++            r = client.post(
++                "/login", json={"username": "testuser", "password": "testpassword"}
++            )
++            assert r.status_code == 200, r.text
++            yield server, client
++
++
++def _hold_background_refreshes(monkeypatch, server):
++    """Keep the module's refresher out of the rest of the test.
++
++    No new events reach it, a pending pass is dropped, a running one ends. The
++    next event after the test schedules a pass as usual.
++    """
++    refresher = server.smart_set_refresher
++    monkeypatch.setattr(server, "smart_set_refresher", None)
++    deadline = time.monotonic() + 10
++    while True:
++        with refresher._lock:
++            if refresher._timer is not None:
++                refresher._timer.cancel()
++                refresher._timer = None
++            refresher._rerun = False
++            if not refresher._running:
++                break
++        assert time.monotonic() < deadline, "the module's refresh pass never ended"
++        time.sleep(0.01)
++
++
++def _pictures(server, tag, scores):
++    """One picture per score, each tagged ``tag``; their ids in order."""
++
++    def insert(session):
++        ids = []
++        for score in scores:
++            token = uuid.uuid4().hex
++            pic = Picture(
++                file_path=f"/tmp/pixlstash-smart-test/{token}.png",
++                format="png",
++                width=64,
++                height=64,
++                pixel_sha=token,
++                score=score,
++            )
++            session.add(pic)
++            session.flush()
++            session.add(Tag(picture_id=pic.id, tag=tag))
++            ids.append(int(pic.id))
++        session.commit()
++        return ids
++
++    return server.vault.db.run_task(insert)
++
++
++def _set_score(server, picture_id, score):
++    def write(session):
++        session.get(Picture, picture_id).score = score
++        session.commit()
++
++    server.vault.db.run_task(write)
++
++
++def _smart(client, name, query, **extra):
++    r = client.post(
++        "/picture_sets", json={"name": name, "smart_filter": query, **extra}
++    )
++    assert r.status_code == 200, r.text
++    return r.json()["picture_set"]["id"]
++
++
++def _members(client, set_id):
++    r = client.get(f"/picture_sets/{set_id}/members")
++    assert r.status_code == 200, r.text
++    return set(r.json()["picture_ids"])
++
++
++def _row(client, set_id):
++    return next(s for s in client.get("/picture_sets").json() if s["id"] == set_id)
++
++
++def _refresh(server, caplog, set_id):
++    """Refresh one smart set; a write that raised and was logged fails the test."""
++    with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
++        refresh_smart_sets(server, [set_id])
++    failed = f"Smart set {set_id} was not refreshed"
++    assert not [r for r in caplog.records if r.getMessage().startswith(failed)]
++
++
++def test_the_rule_keeps_only_what_says_which_pictures():
++    stored = normalise_filter(
++        "tag=portrait&min_score=4&sort=DATE&descending=true&fields=grid"
++        "&project_id=3&apply_tag_filter=true&query=cat&only_deleted=true"
++    )
++    assert stored == "tag=portrait&min_score=4"
++    for nothing in ("", "sort=DATE&fields=grid", "project_id=2"):
++        with pytest.raises(SmartFilterError):
++            normalise_filter(nothing)
++
++
++@pytest.mark.parametrize(
++    ("bad", "refusal"),
++    [
++        ("favourite=maybe", "Invalid boolean 'maybe'"),
++        ("unscored=%201", "Invalid boolean ' 1'"),
++        ("min_score=high", "Invalid min_score"),
++        ("max_score=4.5", "Invalid max_score"),
++        ("inbox=soon", "Invalid inbox"),
++        ("inbox=7d&character_id=3&face_cluster=1", "needs one person's character_id"),
++        ("set_mode=maybe", "Invalid set_mode"),
++        ("tag_confidence_above=hat", "Invalid tag confidence 'hat'"),
++        ("tag_confidence_below=hat%3A1.5", "Invalid tag confidence 'hat:1.5'"),
++        ("character_id=3&face_cluster=x", "Invalid face_cluster 'x'"),
++        ("character_id=3&face_cluster=0", "face_cluster counts from 1"),
++        (
++            "character_id=3&face_cluster=1&face_cluster_threshold=2",
++            "face_cluster counts from 1",
++        ),
++        ("face_cluster=1", "needs one person's character_id"),
++        ("character_id=%C2%B3&face_cluster=1", "needs one person's character_id"),
++        pytest.param(
++            f"character_id={'1' * 5000}&face_cluster=1",
++            "needs one person's character_id",
++            id="character_id-5000-digits",
++        ),
++        (f"character_ids={2**63}", "Invalid character_ids"),
++        ("character_ids=1_0", "Invalid character_ids"),
++    ],
++)
++def test_a_rule_holding_a_value_the_listing_refuses_is_not_saved(bad, refusal):
++    """Saved, it would fail every refresh, with only a warning logged. Each is
++    refused for its own value, not for another key in the rule."""
++    with pytest.raises(SmartFilterError, match=re.escape(refusal)):
++        normalise_filter(f"tag=portrait&{bad}")
++
++
++def test_a_rule_keeps_the_values_the_grid_sends():
++    rule = (
++        "tag=portrait&favourite=1&unscored=1&min_score=2&max_score=4"
++        "&inbox=7d&set_ids=3&set_ids=4&set_mode=intersection"
++        "&tag_confidence_above=hat%3A0.80"
++    )
++    assert normalise_filter(rule) == rule
++    cluster = "character_id=3&face_cluster=2&face_cluster_threshold=0.55"
++    assert normalise_filter(cluster) == cluster
++
++
++def test_a_smart_set_holds_what_its_filter_matches_and_follows_it(env):
++    server, client = env
++    low, high, top = _pictures(server, "smart-follow", [2, 4, 5])
++    set_id = _smart(
++        client,
++        "Best follow",
++        "tag=smart-follow&min_score=4&sort=DATE",
++        smart_summary="Tag smart-follow · Score 4+",
++    )
++
++    assert _members(client, set_id) == {high, top}
++    row = _row(client, set_id)
++    assert row["picture_count"] == 2
++    assert row["smart"]["filter"] == "tag=smart-follow&min_score=4"
++    assert row["smart"]["summary"] == "Tag smart-follow · Score 4+"
++    assert row["smart"]["custom"] is False
++
++    _set_score(server, low, 5)
++    _set_score(server, top, 1)
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == {low, high}
++
++
++def test_an_empty_filter_is_refused(env):
++    _, client = env
++    r = client.post(
++        "/picture_sets", json={"name": "Nothing", "smart_filter": "sort=DATE"}
++    )
++    assert r.status_code == 400, r.text
++
++
++def test_the_owners_edits_win_until_reset(env):
++    server, client = env
++    a, b, outsider = _pictures(server, "smart-edits", [5, 5, 1])
++    set_id = _smart(client, "Edited", "tag=smart-edits&min_score=4")
++    assert _members(client, set_id) == {a, b}
++
++    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
++    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [outsider]})
++    assert r.status_code == 200, r.text
++    refresh_smart_sets(server)
++    # Taken out stays out, put in stays in, though the filter says otherwise.
++    assert _members(client, set_id) == {b, outsider}
++    assert _row(client, set_id)["smart"]["custom"] is True
++
++    # A rule row (b, never touched by hand) leaves when the filter stops
++    # matching it.
++    _set_score(server, b, 1)
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == {outsider}
++
++    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True})
++    assert r.status_code == 200, r.text
++    assert _members(client, set_id) == {a}
++    assert _row(client, set_id)["smart"]["custom"] is False
++
++
++def test_adding_a_picture_the_filter_holds_makes_it_the_owners(env):
++    server, client = env
++    a, b = _pictures(server, "smart-claim", [5, 5])
++    set_id = _smart(client, "Claimed", "tag=smart-claim&min_score=4")
++    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
++    assert r.status_code == 200, r.text
++    _set_score(server, a, 1)
++    _set_score(server, b, 1)
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == {a}
++
++
++def test_replacing_members_keeps_the_filters_rows_the_filters(env):
++    server, client = env
++    a, b = _pictures(server, "smart-replace", [5, 5])
++    set_id = _smart(client, "Replaced", "tag=smart-replace&min_score=4")
++    r = client.put(f"/picture_sets/{set_id}/members", json={"picture_ids": [a, b]})
++    assert r.status_code == 200, r.text
++    assert _row(client, set_id)["smart"]["custom"] is False
++    _set_score(server, a, 1)
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == {b}
++
++
++def test_reset_leaves_an_ordinary_set_alone(env):
++    server, client = env
++    (a,) = _pictures(server, "smart-ordinary", [5])
++    r = client.post("/picture_sets", json={"name": "Ordinary"})
++    set_id = r.json()["picture_set"]["id"]
++    client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
++    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True})
++    assert r.status_code == 200, r.text
++    assert _members(client, set_id) == {a}
++
++
++def test_a_smart_set_follows_a_smart_set_its_filter_names(env):
++    server, client = env
++    a, b = _pictures(server, "smart-chain", [5, 1])
++    inner = _smart(client, "Inner", "tag=smart-chain&min_score=4")
++    outer = _smart(client, "Outer", f"set_id={inner}")
++    assert _members(client, outer) == {a}
++    _set_score(server, b, 5)
++    # Refreshing the inner set alone (what a PATCH of it does) reaches the
++    # outer one too, on a second pass.
++    refresh_smart_sets(server, [inner])
++    assert _members(client, inner) == {a, b}
++    assert _members(client, outer) == {a, b}
++
++
++def test_putting_back_a_removed_picture_lets_the_filter_keep_it(env):
++    server, client = env
++    (a,) = _pictures(server, "smart-putback", [5])
++    set_id = _smart(client, "Put back", "tag=smart-putback")
++    client.delete(f"/picture_sets/{set_id}/members/{a}")
++    client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == {a}
++    assert _row(client, set_id)["smart"]["removed"] == []
++
++
++def test_undoing_a_removal_gives_the_picture_back_to_the_rule(env):
++    server, client = env
++    (a,) = _pictures(server, "smart-undo-removal", [5])
++    set_id = _smart(client, "Undo removal", "tag=smart-undo-removal&min_score=4")
++    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
++
++    r = client.post("/operations/undo")
++    assert r.status_code == 200, r.text
++    assert _members(client, set_id) == {a}
++    assert _row(client, set_id)["smart"]["removed"] == []
++    assert _row(client, set_id)["smart"]["custom"] is False
++
++    r = client.post("/operations/redo")
++    assert r.status_code == 200, r.text
++    assert _members(client, set_id) == set()
++    assert _row(client, set_id)["smart"]["removed"] == [a]
++    client.post("/operations/undo")
++
++    # The row is the rule's again, so it leaves when the rule stops matching.
++    _set_score(server, a, 1)
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == set()
++
++
++def test_undoing_a_hand_add_of_a_rule_row_gives_it_back_to_the_rule(env, monkeypatch):
++    server, client = env
++    (a,) = _pictures(server, "smart-undo-claim", [5])
++    set_id = _smart(client, "Undo claim", "tag=smart-undo-claim&min_score=4")
++    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
++    assert r.status_code == 200, r.text
++    assert _row(client, set_id)["smart"]["custom"] is True
++
++    r = client.post("/operations/undo")
++    assert r.status_code == 200, r.text
++    assert _row(client, set_id)["smart"]["custom"] is False
++    _set_score(server, a, 1)
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == set()
++
++    # Redo puts back the owner's row the rule took out after the undo, and
++    # tells the grid to draw the card's set tabs again.
++    announced = []
++    real_notify = server.vault.notify
++
++    def _capture(event_type, data=None):
++        if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
++            announced.append(data["picture_ids"])
++        return real_notify(event_type, data)
++
++    monkeypatch.setattr(server.vault, "notify", _capture)
++    r = client.post("/operations/redo")
++    assert r.status_code == 200, r.text
++    assert _members(client, set_id) == {a}
++    assert announced == [[a]]
++    assert _row(client, set_id)["smart"]["custom"] is True
++
++
++def test_undoing_a_claim_on_a_deleted_smart_set_says_it_was_skipped(env):
++    server, client = env
++    (a,) = _pictures(server, "smart-undo-gone", [5])
++    set_id = _smart(client, "Undo gone", "tag=smart-undo-gone&min_score=4")
++    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
++    assert r.status_code == 200, r.text
++    assert client.delete(f"/picture_sets/{set_id}").status_code == 200
++
++    r = client.post("/operations/undo")
++    assert r.status_code == 200, r.text
++    assert r.json()["skipped"] == [{"kind": "set", "count": 1, "target_ids": [set_id]}]
++    assert r.json()["nothing_applied"] is True
++
++
++def test_an_ordinary_set_is_not_recorded_as_a_smart_set(env):
++    server, client = env
++    (a,) = _pictures(server, "smart-plain-set", [5])
++    r = client.post("/picture_sets", json={"name": "Plain"})
++    assert r.status_code == 200, r.text
++    set_id = r.json()["picture_set"]["id"]
++    r = client.post(f"/picture_sets/{set_id}/members", json={"picture_ids": [a]})
++    assert r.status_code == 200, r.text
++
++    recorded = server.vault.db.run_task(
++        lambda session: (
++            session.exec(select(Operation).order_by(Operation.id.desc()))
++            .first()
++            .after_state
++        )
++    )
++    assert json.loads(recorded) == {str(a): {"sets": [set_id]}}
++
++
++def test_an_undo_leaves_a_smart_set_it_did_not_touch_alone(env):
++    server, client = env
++    (a,) = _pictures(server, "smart-undo-other", [5])
++    claimed = _smart(client, "Undo claimed", "tag=smart-undo-other")
++    r = client.post(f"/picture_sets/{claimed}/members", json={"picture_ids": [a]})
++    assert r.status_code == 200, r.text
++    # A rule row the refresh writes after the hand edit stays the rule's.
++    other = _smart(client, "Undo other", "tag=smart-undo-other")
++    assert _members(client, other) == {a}
++
++    r = client.post("/operations/undo")
++    assert r.status_code == 200, r.text
++    assert _row(client, claimed)["smart"]["custom"] is False
++    assert _row(client, other)["smart"]["custom"] is False
++
++
++def test_a_locked_smart_set_is_a_snapshot(env):
++    server, client = env
++    a, b = _pictures(server, "smart-lock", [5, 2])
++    set_id = _smart(client, "Frozen", "tag=smart-lock&min_score=4")
++    assert (
++        client.patch(f"/picture_sets/{set_id}", json={"locked": True}).status_code
++        == 200
++    )
++
++    _set_score(server, b, 5)
++    refresh_smart_sets(server)
++    assert _members(client, set_id) == {a}
++    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True})
++    assert r.status_code == 200, r.text  # nothing to reset, so not an edit
++
++    # Unlocking brings it up to date at once.
++    assert (
++        client.patch(f"/picture_sets/{set_id}", json={"locked": False}).status_code
++        == 200
++    )
++    assert _members(client, set_id) == {a, b}
++
++
++def test_a_locked_custom_set_refuses_a_reset(env):
++    server, client = env
++    a, b = _pictures(server, "smart-lockreset", [5, 5])
++    set_id = _smart(client, "Frozen custom", "tag=smart-lockreset")
++    client.delete(f"/picture_sets/{set_id}/members/{a}")
++    client.patch(f"/picture_sets/{set_id}", json={"locked": True})
++    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True})
++    assert r.status_code == 423, r.text
++    client.patch(f"/picture_sets/{set_id}", json={"locked": False})
++    assert _members(client, set_id) == {b}
++
++
++def test_a_stored_rule_the_listing_refuses_is_logged_once(env, caplog):
++    """A rule saved before the listing refused one of its values fails every
++    refresh the same way: one warning, without a traceback."""
++    server, client = env
++    [picture] = _pictures(server, "smart-refused", [5])
++    set_id = _smart(client, "Refused", "tag=smart-refused")
++
++    def store_refused_rule(session):
++        picture_set = session.get(PictureSet, set_id)
++        picture_set.smart = {
++            **picture_set.smart,
++            "filter": "tag=smart-refused&tag_confidence_below=hat%3A1.5",
++        }
++        session.commit()
++
++    server.vault.db.run_task(store_refused_rule)
++    with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
++        refresh_smart_sets(server, [set_id])
++        refresh_smart_sets(server, [set_id])
++    warnings = [r for r in caplog.records if r.name == smart_set_refresher.__name__]
++    assert len(warnings) == 1
++    assert warnings[0].exc_info is None
++    assert _members(client, set_id) == {picture}
++
++
++def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, caplog):
++    server, client = env
++    _pictures(server, "smart-refused-again", [5])
++    accepted = "tag=smart-refused-again"
++    refused = f"{accepted}&tag_confidence_below=hat%3A1.5"
++    set_id = _smart(client, "Refused again", accepted)
++
++    def store(rule):
++        def write(session):
++            picture_set = session.get(PictureSet, set_id)
++            picture_set.smart = {**picture_set.smart, "filter": rule}
++            session.commit()
++
++        server.vault.db.run_task(write)
++
++    with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
++        for rule in (refused, accepted, refused):
++            store(rule)
++            refresh_smart_sets(server, [set_id])
++    warnings = [
++        r.getMessage() for r in caplog.records if r.name == smart_set_refresher.__name__
++    ]
++    refusal = (
++        f"Smart set {set_id} is not refreshed in library "
++        f"{server.vault.library_uuid}: the listing refuses its filter {refused!r}:"
++    )
++    assert len(warnings) == 2
++    assert all(warning.startswith(refusal) for warning in warnings)
++
++
++def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
++    """The owner sees why a smart set stopped changing: the listing's own
++    refusal from the last refresh, gone once the rule is accepted again, and
++    the save check's refusal for a rule no refresh has tried yet."""
++    server, client = env
++    accepted = "tag=smart-refused-list"
++    refused = f"{accepted}&tag_confidence_below=hat%3A1.5"
++    set_id = _smart(client, "Refused in the list", accepted)
++    assert _row(client, set_id)["smart"]["refused"] is None
++
++    def store(rule):
++        def write(session):
++            picture_set = session.get(PictureSet, set_id)
++            picture_set.smart = {**picture_set.smart, "filter": rule}
++            session.commit()
++
++        server.vault.db.run_task(write)
++
++    store(refused)
++    refresh_smart_sets(server, [set_id])
++    reason = _row(client, set_id)["smart"]["refused"]
++    assert reason.startswith("Invalid tag confidence 'hat:1.5'")
++    store(accepted)
++    assert _row(client, set_id)["smart"]["refused"] is None
++    store(refused)
++    refresh_smart_sets(server, [set_id])
++    store(accepted)
++    refresh_smart_sets(server, [set_id])
++    # As after a restart: no refresh has seen this rule, and it is refused.
++    store(refused)
++    assert _row(client, set_id)["smart"]["refused"].startswith(
++        "Invalid tag confidence 'hat:1.5'"
++    )
++
++
++def test_a_refused_rule_is_logged_once_in_each_library(
++    env, caplog, tmp_path, monkeypatch
++):
++    """Set ids start again in each library, so a set with the same id and rule
++    in another library is another set: its refusal is logged there too, and
++    each line names its library."""
++    server, _ = env
++    # Its passes run in whichever library is open when its timer fires.
++    _hold_background_refreshes(monkeypatch, server)
++    refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
++
++    def add_refused_set(session, set_id=None):
++        picture_set = PictureSet(
++            id=set_id,
++            name="Refused in each library",
++            smart={"filter": refused, "removed": []},
++        )
++        session.add(picture_set)
++        session.commit()
++        return int(picture_set.id)
++
++    original = server.library_registry.active_library()
++    with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
++        set_id = server.vault.db.run_task(add_refused_set)
++        refresh_smart_sets(server, [set_id])
++        # The module's server is shared: forget the library this test adds.
++        other = server.library_registry.create(str(tmp_path / "other"), "Other")
++        try:
++            server.library_switch.switch_to(other.uuid)
++            assert server.vault.db.run_task(add_refused_set, set_id) == set_id
++            refresh_smart_sets(server, [set_id])
++            refresh_smart_sets(server, [set_id])
++        finally:
++            server.library_switch.switch_to(original.uuid)
++            server.library_registry.forget(other.id)
++        refresh_smart_sets(server, [set_id])
++    logged = [
++        r.getMessage()
++        for r in caplog.records
++        if r.getMessage().startswith(f"Smart set {set_id} is not refreshed")
++    ]
++    assert len(logged) == 2
++    for message, library in zip(logged, (original, other)):
++        assert message.startswith(
++            f"Smart set {set_id} is not refreshed in library {library.uuid}: "
++            f"the listing refuses its filter {refused!r}:"
++        )
++
++
++def test_a_sets_projects_scope_its_filter(env):
++    server, client = env
++    inside, outside = _pictures(server, "smart-project", [5, 5])
++    r = client.post("/projects", json={"name": "Smart scope"})
++    assert r.status_code == 200, r.text
++    project_id = r.json()["id"]
++    r = client.patch(
++        "/pictures/project", json={"picture_ids": [inside], "project_id": project_id}
++    )
++    assert r.status_code == 200, r.text
++
++    set_id = _smart(
++        client,
++        "Scoped",
++        f"tag=smart-project&project_id={project_id}",
++        project_ids=[project_id],
++    )
++    assert _members(client, set_id) == {inside}
++    assert "project_id" not in _row(client, set_id)["smart"]["filter"]
++
++    # Out of every project, the filter covers the whole library.
++    client.patch(f"/picture_sets/{set_id}", json={"project_ids": []})
++    assert _members(client, set_id) == {inside, outside}
++
++
++def test_a_face_cluster_rule_is_refreshed(env):
++    server, client = env
++    a, b, c, apart = _pictures(server, "smart-cluster", [3, 3, 3, 3])
++    r = client.post("/characters", json={"name": "Smart cluster"})
++    assert r.status_code == 200, r.text
++    person = r.json()["character"]["id"]
++    looks = {a: [1, 0, 0], b: [0.95, 0.3, 0], c: [0.95, -0.3, 0], apart: [0, 0, 1]}
++
++    def add_faces(session):
++        for picture_id, look in looks.items():
++            features = np.asarray(look, dtype=np.float32)
++            session.add(
++                Face(
++                    picture_id=picture_id,
++                    frame_index=0,
++                    face_index=0,
++                    character_id=person,
++                    bbox=[0, 0, 10, 10],
++                    features=(features / np.linalg.norm(features)).tobytes(),
++                )
++            )
++        session.commit()
++
++    server.vault.db.run_task(add_faces)
++    set_id = _smart(client, "One look", f"character_id={person}&face_cluster=1")
++    assert _members(client, set_id) == {a, b, c}
++
++
++@pytest.mark.parametrize(
++    "person",
++    [
++        "³",
++        pytest.param("1" * 5000, id="5000-digits"),
++        pytest.param(str(2**63), id="past-64-bits"),
++    ],
++)
++def test_a_person_id_that_is_no_number_is_answered_as_any_other(
++    env, monkeypatch, person
++):
++    """``isdigit()`` passes all three. The listing, a search and the likeness
++    groups each turned them into a number, which was a 500."""
++    server, client = env
++    # No text encoder, so the search needs no model.
++    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda _q: None)
++    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda _q: None)
++    for path, extra in (
++        ("/pictures", {"fields": "id"}),
++        ("/pictures/search", {"query": "picture"}),
++        ("/pictures/likeness-groups", {}),
++    ):
++        answers = []
++        for character_id in (person, "nobody"):
++            r = client.get(path, params={"character_id": character_id, **extra})
++            assert r.status_code == 200, (path, r.text)
++            answers.append(r.json())
++        assert answers[0] == answers[1], path
++
++
++@pytest.mark.parametrize(
++    "person", [pytest.param(str(2**63), id="past-64-bits"), "٣", " 1", "1_0"]
++)
++def test_a_character_ids_value_that_is_no_person_id_is_ignored(
++    env, monkeypatch, person
++):
++    """``int()`` would read the last three as people 3, 1 and 10, and the
++    first is past what a database id holds."""
++    server, client = env
++    # A tag of its own: the stats keep an answer for a minute per query.
++    tag = f"smart-ignored-{uuid.uuid4().hex}"
++    _pictures(server, tag, [5])
++    # No text encoder, so the search needs no model.
++    monkeypatch.setattr(server.vault, "generate_text_embedding", lambda _q: None)
++    monkeypatch.setattr(server.vault, "generate_clip_text_embedding", lambda _q: None)
++    for path, extra in (
++        ("/pictures", {"tag": tag, "fields": "id"}),
++        ("/pictures/search", {"query": "picture"}),
++        ("/pictures/stats", {"tag": tag}),
++    ):
++        answers = []
++        for params in ({**extra, "character_ids": person}, extra):
++            r = client.get(path, params=params)
++            assert r.status_code == 200, (path, r.text)
++            answers.append(r.json())
++        assert answers[0] == answers[1], path
++
++
++@pytest.mark.parametrize("person", [pytest.param(str(2**63), id="past-64-bits"), "٣"])
++def test_the_stats_refuse_a_person_id_that_is_no_number(env, person):
++    """The stats refuse "nobody" already. The first is past what a database
++    id holds, and ``int()`` would read the second as person 3."""
++    _, client = env
++    for character_id in (person, "nobody"):
++        r = client.get("/pictures/stats", params={"character_id": character_id})
++        assert (r.status_code, r.json().get("detail")) == (
++            400,
++            "Invalid character_id",
++        ), character_id
++
++
++@pytest.mark.parametrize(
++    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
++)
++def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
++    """A person matches no face, as without the sort; a reference must name
++    someone."""
++    _, client = env
++    likeness = {"sort": "CHARACTER_LIKENESS"}
++    r = client.get("/pictures/count", params={**likeness, "character_id": person})
++    assert r.status_code == 200, r.text
++    assert r.json()["count"] == 0
++    r = client.get(
++        "/pictures",
++        params={**likeness, "character_id": person, "reference_character_id": "1"},
++    )
++    assert r.status_code == 200, r.text
++    assert r.json() == []
++    r = client.get("/pictures", params={**likeness, "reference_character_id": person})
++    assert r.status_code == 400, r.text
++
++
++def test_the_likeness_sort_refuses_reference_person_zero(env):
++    """No person has id 0. Read as no reference, a 0 would have the count
++    count every picture with a face while the listing stays empty. A set's
++    listing refuses it the same way."""
++    _, client = env
++    params = {"sort": "CHARACTER_LIKENESS", "reference_character_id": "0"}
++    r = client.post("/picture_sets", json={"name": f"Zero likeness {uuid.uuid4()}"})
++    set_id = r.json()["picture_set"]["id"]
++    for path in ("/pictures", "/pictures/count", f"/picture_sets/{set_id}"):
++        r = client.get(path, params=params)
++        assert r.status_code == 400, (path, r.text)
++
++
++@pytest.mark.parametrize(
++    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
++)
++def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
++    """A person matches no face, and a reference must name someone, as the
++    listing answers them."""
++    server, client = env
++    alike, other = _pictures(server, "set-likeness", [3, 3])
++    r = client.post("/characters", json={"name": f"Set likeness {uuid.uuid4()}"})
++    assert r.status_code == 200, r.text
++    reference = r.json()["character"]["id"]
++
++    def add_faces(session):
++        for picture_id, character_id in ((alike, reference), (other, None)):
++            session.add(
++                Face(
++                    picture_id=picture_id,
++                    frame_index=0,
++                    face_index=0,
++                    character_id=character_id,
++                    bbox=[0, 0, 10, 10],
++                    features=np.ones(3, dtype=np.float32).tobytes(),
++                )
++            )
++        session.commit()
++
++    server.vault.db.run_task(add_faces)
++    r = client.post("/picture_sets", json={"name": f"Set likeness {uuid.uuid4()}"})
++    set_id = r.json()["picture_set"]["id"]
++    r = client.post(
++        f"/picture_sets/{set_id}/members", json={"picture_ids": [alike, other]}
++    )
++    assert r.status_code in (200, 201), r.text
++
++    def pictures(**params):
++        r = client.get(
++            f"/picture_sets/{set_id}", params={"sort": "CHARACTER_LIKENESS", **params}
++        )
++        assert r.status_code == 200, (params, r.text)
++        return [picture["id"] for picture in r.json()["pictures"]]
++
++    assert pictures(character_id=person, reference_character_id=reference) == []
++    assert pictures(character_id=reference, reference_character_id=reference) == [alike]
++    r = client.get(
++        f"/picture_sets/{set_id}",
++        params={"sort": "CHARACTER_LIKENESS", "reference_character_id": person},
++    )
++    assert (r.status_code, r.json().get("detail")) == (
++        400,
++        "reference_character_id must be a person's id",
++    )
++
++
++def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
++    server, client = env
++    _pictures(server, "smart-no-person", [5])
++    set_id = _smart(client, "No person", "tag=smart-no-person&character_id=%C2%B3")
++    _refresh(server, caplog, set_id)
++    assert _members(client, set_id) == set()
++
++
++def test_a_pass_writes_nothing_once_the_sets_projects_changed(env, monkeypatch, caplog):
++    """A pass reads a set's projects before it runs the rule. When the set is
++    moved to another project before the pass writes, what the rule matched in
++    the old project must not join the set, or the new project with it."""
++    server, client = env
++    (late,) = _pictures(server, "smart-moved", [1])
++    old, new = (
++        client.post("/projects", json={"name": f"Moved set {n}"}).json()["id"]
++        for n in (1, 2)
++    )
++    r = client.patch(
++        "/pictures/project", json={"picture_ids": [late], "project_id": old}
++    )
++    assert r.status_code == 200, r.text
++    set_id = _smart(client, "Moved", "tag=smart-moved&min_score=4", project_ids=[old])
++    assert _members(client, set_id) == set()
++    _set_score(server, late, 5)
++
++    evaluate = smart_set_refresher.rule_picture_ids
++    moved = []
++
++    def evaluate_then_move(server_, query, project_ids):
++        found = evaluate(server_, query, project_ids)
++        if not moved:
++            moved.append(True)
++
++            # The route's own write, not the route: its refresh waits for this
++            # pass, so calling it from inside the pass would never return.
++            def move(session):
++                set_picture_set_projects(
++                    session, session.get(PictureSet, set_id), [new]
++                )
++                session.commit()
++
++            server.vault.db.run_task(move)
++        return found
++
++    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_then_move)
++    _refresh(server, caplog, set_id)
++
++    def projects_of_late(session):
++        return {
++            int(row.project_id)
++            for row in session.query(PictureProjectMember).filter(
++                PictureProjectMember.picture_id == late
++            )
++        }
++
++    assert _members(client, set_id) == set()
++    assert server.vault.db.run_task(projects_of_late) == {old}
++
++
++def test_a_picture_taken_out_of_the_sets_project_during_a_pass_stays_out(
++    env, monkeypatch, caplog
++):
++    """A pass matches the rule in the set's projects before it writes. A
++    picture taken out of them in between must not join the set, or go back
++    into the project with it."""
++    server, client = env
++    (taken,) = _pictures(server, "smart-taken-out", [1])
++    project = client.post("/projects", json={"name": "Taken out"}).json()["id"]
++    r = client.patch(
++        "/pictures/project", json={"picture_ids": [taken], "project_id": project}
++    )
++    assert r.status_code == 200, r.text
++    set_id = _smart(
++        client, "Taken out", "tag=smart-taken-out&min_score=4", project_ids=[project]
++    )
++    assert _members(client, set_id) == set()
++    _set_score(server, taken, 5)
++
++    evaluate = smart_set_refresher.rule_picture_ids
++    taken_out = []
++
++    def evaluate_then_take_out(server_, query, project_ids):
++        found = evaluate(server_, query, project_ids)
++        if not taken_out:
++            taken_out.append(True)
++            r = client.patch(
++                "/pictures/project",
++                json={"picture_ids": [taken], "project_id": project, "mode": "remove"},
++            )
++            assert r.status_code == 200, r.text
++        return found
++
++    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_then_take_out)
++    _refresh(server, caplog, set_id)
++
++    def projects_of_taken(session):
++        return {
++            int(row.project_id)
++            for row in session.query(PictureProjectMember).filter(
++                PictureProjectMember.picture_id == taken
++            )
++        }
++
++    assert _members(client, set_id) == set()
++    assert server.vault.db.run_task(projects_of_taken) == set()
++
++
++def test_a_library_event_refreshes_smart_sets(env, monkeypatch):
++    server, client = env
++    a, b = _pictures(server, "smart-event", [5, 1])
++    set_id = _smart(client, "Live", "tag=smart-event&min_score=4")
++    monkeypatch.setattr(smart_set_refresher, "REFRESH_WINDOW_S", 0.05)
++
++    r = client.patch(f"/pictures/{b}", json={"score": 5})
++    assert r.status_code == 200, r.text
++    deadline = time.monotonic() + 10
++    while _members(client, set_id) != {a, b} and time.monotonic() < deadline:
++        time.sleep(0.05)
++    assert _members(client, set_id) == {a, b}
++
++    def rule_rows(session):
++        return {
++            int(m.picture_id)
++            for m in session.query(PictureSetMember)
++            .filter(PictureSetMember.set_id == set_id)
++            .filter(PictureSetMember.smart_auto.is_(True))
++        }
++
++    assert server.vault.db.run_task(rule_rows) == {a, b}
++
++
++def test_a_second_refresh_waits_for_the_one_running(env, monkeypatch):
++    """A route refreshes a set right after it saves it. While a background pass
++    runs, that refresh waits for the pass instead of evaluating beside it."""
++    server, client = env
++    _pictures(server, "smart-serialised", [5])
++    set_id = _smart(client, "Serialised", "tag=smart-serialised")
++
++    evaluate = smart_set_refresher.rule_picture_ids
++    inside = threading.Semaphore(0)
++    release = threading.Event()
++    entered = []
++
++    def evaluate_and_hold(server_, query, project_ids):
++        # The module's own refresher may run a pass here too; hold only ours.
++        if threading.current_thread() not in (first, second):
++            return evaluate(server_, query, project_ids)
++        entered.append(threading.current_thread().name)
++        inside.release()
++        assert release.wait(10)
++        return evaluate(server_, query, project_ids)
++
++    monkeypatch.setattr(smart_set_refresher, "rule_picture_ids", evaluate_and_hold)
++    first = threading.Thread(target=refresh_smart_sets, args=(server, [set_id]))
++    second = threading.Thread(target=refresh_smart_sets, args=(server, [set_id]))
++    try:
++        first.start()
++        assert inside.acquire(timeout=10)
++        second.start()
++        # The second caller must not reach the rule while the first holds it.
++        assert not inside.acquire(timeout=0.5)
++        assert entered == [first.name]
++
++        release.set()
++        assert inside.acquire(timeout=10)
++        first.join(10)
++        second.join(10)
++        assert entered == [first.name, second.name]
++    finally:
++        release.set()
++        first.join(10)
++        second.join(10)
++
++
++def test_an_ordinary_set_does_not_wait_for_a_running_refresh(env):
++    """Every set edit refreshes; an ordinary set must not queue behind a pass."""
++    server, client = env
++    r = client.post("/picture_sets", json={"name": "Ordinary, not waiting"})
++    assert r.status_code == 200, r.text
++    set_id = r.json()["picture_set"]["id"]
++    done = threading.Event()
++
++    def refresh():
++        refresh_smart_sets(server, [set_id])
++        done.set()
++
++    with smart_set_refresher._refresh_lock:
++        threading.Thread(target=refresh, daemon=True).start()
++        assert done.wait(10)
++
++
++def test_events_during_a_refresh_wait_for_it_then_refresh_once(monkeypatch):
++    monkeypatch.setattr(smart_set_refresher, "REFRESH_WINDOW_S", 0.01)
++    started = threading.Semaphore(0)
++    release = threading.Event()
++    calls = []
++
++    def refresh(server):
++        calls.append(server)
++        started.release()
++        release.wait(10)
++
++    monkeypatch.setattr(smart_set_refresher, "refresh_smart_sets", refresh)
++    refresher = smart_set_refresher.SmartSetRefresher("server")
++    try:
++        refresher.on_event(EventType.CHANGED_TAGS)
++        assert started.acquire(timeout=10)
++        for _ in range(5):
++            refresher.on_event(EventType.CHANGED_TAGS)
++        # Twenty windows: a refresh started beside the first would show here.
++        time.sleep(0.2)
++        assert len(calls) == 1
++
++        release.set()
++        assert started.acquire(timeout=10)
++        time.sleep(0.2)
++        assert len(calls) == 2
++    finally:
++        release.set()
++        refresher.close()
++
++
++def test_a_scoped_caller_does_not_see_the_rule():
++    payload = {"smart": {"filter": "character_id=3", "removed": []}}
++    narrow_project_fields(payload, [1], visible={1})
++    assert payload["smart"] is None
++
++
++def test_deleting_a_sets_project_refreshes_the_set(env):
++    """A set's projects scope its rule. Deleting one takes the set out of it,
++    so the set holds at once what the rule matches without that project."""
++    server, client = env
++    inside, outside = _pictures(server, "smart-project-deleted", [5, 5])
++    project_id = client.post("/projects", json={"name": "Deleted scope"}).json()["id"]
++    r = client.patch(
++        "/pictures/project", json={"picture_ids": [inside], "project_id": project_id}
++    )
++    assert r.status_code == 200, r.text
++    set_id = _smart(
++        client, "Deleted scope", "tag=smart-project-deleted", project_ids=[project_id]
++    )
++    assert _members(client, set_id) == {inside}
++
++    r = client.delete(f"/projects/{project_id}")
++    assert r.status_code == 200, r.text
++    # In no project now, the rule covers the whole library.
++    assert _members(client, set_id) == {inside, outside}
++
++
++def test_deleting_a_project_does_not_load_its_sets_again(env, monkeypatch):
++    """The commit expires every set the delete loaded, so the smart set ids are
++    read before it; read after it, each set is selected again by its id."""
++    server, client = env
++    project_id = client.post("/projects", json={"name": "Read once"}).json()["id"]
++    for name in ("Read once A", "Read once B"):
++        _smart(client, name, "tag=smart-read-once", project_ids=[project_id])
++    monkeypatch.setattr(
++        "pixlstash.routes.projects.refresh_smart_sets", lambda *_args: []
++    )
++    # A pass of its own loads the sets by their ids too.
++    _hold_background_refreshes(monkeypatch, server)
++    reloads = []
++
++    def record(_conn, _cursor, statement, *_args):
++        if "from pictureset where pictureset.id = ?" in " ".join(
++            statement.lower().split()
++        ):
++            reloads.append(statement)
++
++    engine = server.vault.db._engine
++    event.listen(engine, "before_cursor_execute", record)
++    try:
++        time.sleep(2.6)
++        r = client.delete(f"/projects/{project_id}")
++    finally:
++        event.remove(engine, "before_cursor_execute", record)
++
++    assert r.status_code == 200, r.text
++    assert reloads == []
++
++
++def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, caplog):
++    """The delete has committed by then, so the route still answers it."""
++    server, client = env
++    project_id = client.post("/projects", json={"name": "Refresh fails"}).json()["id"]
++    set_id = _smart(
++        client, "Refresh fails", "tag=smart-refresh-fails", project_ids=[project_id]
++    )
++
++    def fail(server_, set_ids=None, origin_client_id=None):
++        raise RuntimeError("refresh broke")
++
++    monkeypatch.setattr("pixlstash.routes.projects.refresh_smart_sets", fail)
++    with caplog.at_level(logging.WARNING, logger="pixlstash.routes.projects"):
++        r = client.delete(f"/projects/{project_id}")
++
++    assert r.status_code == 200, r.text
++    assert server.vault.db.run_task(lambda s: s.get(Project, project_id)) is None
++    [record] = [r for r in caplog.records if "refresh broke" in r.getMessage()]
++    assert f"[{set_id}]" in record.getMessage()
++    assert f"project {project_id}" in record.getMessage()
++
++
++def _refresh_events(monkeypatch, server):
++    """The CHANGED_PICTURES events smart-set refreshes send from now on."""
++    events = []
++    real_notify = server.vault.notify
++
++    def capture(event_type, data=None):
++        if (
++            event_type == EventType.CHANGED_PICTURES
++            and isinstance(data, dict)
++            and data.get("source") == smart_set_refresher.SMART_SET_SOURCE
++        ):
++            events.append(data)
++        return real_notify(event_type, data)
++
++    monkeypatch.setattr(server.vault, "notify", capture)
++    return events
++
++
++def test_a_refresh_a_route_runs_names_the_tab_that_asked(env, monkeypatch):
++    """Creating, resetting and the project delete each refresh smart sets, and
++    the tab that asked sees its own change: the events carry its client id, so
++    it does not take its own change for one from outside the app."""
++    server, client = env
++    tab = {"X-Client-Id": "test-tab-smart-origin"}
++    a, b = _pictures(server, "smart-origin", [5, 5])
++    project_id = client.post("/projects", json={"name": "Origin scope"}).json()["id"]
++    r = client.patch(
++        "/pictures/project", json={"picture_ids": [a], "project_id": project_id}
++    )
++    assert r.status_code == 200, r.text
++    # A pass of its own names no tab, and leaves the route nothing to change.
++    _hold_background_refreshes(monkeypatch, server)
++    events = _refresh_events(monkeypatch, server)
++
++    r = client.post(
++        "/picture_sets",
++        json={
++            "name": "Origin",
++            "smart_filter": "tag=smart-origin",
++            "project_ids": [project_id],
++        },
++        headers=tab,
++    )
++    assert r.status_code == 200, r.text
++    set_id = r.json()["picture_set"]["id"]
++    assert _members(client, set_id) == {a}
++    created = list(events)
++
++    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
++    events.clear()
++    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True}, headers=tab)
++    assert r.status_code == 200, r.text
++    time.sleep(2.6)
++    assert _members(client, set_id) == {a}
++    reset = list(events)
++
++    events.clear()
++    r = client.delete(f"/projects/{project_id}", headers=tab)
++    assert r.status_code == 200, r.text
++    assert _members(client, set_id) == {a, b}
++    deleted = list(events)
++
++    for route, sent in (("create", created), ("reset", reset), ("delete", deleted)):
++        assert sent, f"{route} sent no refresh event"
++        assert {e.get("origin_client_id") for e in sent} == {"test-tab-smart-origin"}, (
++            route,
++            sent,
++        )
++
++
++def test_a_background_refresh_names_no_tab(env, monkeypatch):
++    server, client = env
++    (a,) = _pictures(server, "smart-no-origin", [1])
++    set_id = _smart(client, "No origin", "tag=smart-no-origin&min_score=4")
++    events = _refresh_events(monkeypatch, server)
++    _set_score(server, a, 5)
++
++    refresh_smart_sets(server)
++
++    assert _members(client, set_id) == {a}
++    assert events
++    assert all(e.get("origin_client_id") is None for e in events)
