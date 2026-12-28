@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_import.py
++++ b/pixlstash/routes/pictures/_import.py
+@@ -497,7 +497,7 @@
+         description="Starts an asynchronous import of uploaded image/video files (or zip contents) and returns a task id.",
+         response_model=ImportStartResponse,
+     )
+-    def import_pictures(
++    async def import_pictures(
+         request: Request,
+         file: list[UploadFile] = File(None),
+         project_id: int | None = Form(None),

@@ -1,0 +1,12 @@
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -1178,8 +1178,7 @@
+                 return payload, local_project_membership_updated
+ 
+             # Off the event loop: the write waits for the ones queued before it.
+-            char, project_membership_updated = await run_in_threadpool(
+-                server.vault.db.run_task,
++            char, project_membership_updated = server.vault.db.run_task(
+                 alter_char,
+                 id,
+                 name,

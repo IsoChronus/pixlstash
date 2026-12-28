@@ -1,0 +1,12 @@
+--- a/pixlstash/routes/pictures/_misc.py
++++ b/pixlstash/routes/pictures/_misc.py
+@@ -392,8 +392,7 @@
+         except RuntimeError as exc:
+             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
+         if name == skin_detail_service.PLUGIN_NAME:
+-            await run_in_threadpool(
+-                skin_detail_service.record_renders,
++            skin_detail_service.record_renders(
+                 server,
+                 picture_ids,
+                 result.get("output_picture_ids") or [],
