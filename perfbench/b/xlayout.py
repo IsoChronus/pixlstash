@@ -1,0 +1,122 @@
+"""Moving a library onto its folder layout: the count of the dialog, one pass of the move, and the undo of a pass."""
+import os, time
+from _areaD import events, live_lib, ref_dir, rows
+from _b import digest, extras, put, server
+CLAIM = "undoing a layout move of pictures that were looked at in full size answers sooner, and the layout dialog counts a library sooner"
+# *own*: so many pictures are the library's own, each with a file. They are flat, and the layout wants all of them elsewhere.
+# The rest is in a reference folder, which the layout leaves alone, and is there for the size of the picture table.
+# *viewed*: so many of the 200 pictures of a pass were looked at before the undo. 20 in "large", because the time of develop grows
+# with this number and with the table: 200 would take minutes there.
+# *block*: so many pictures in a row belong to one project and one set, as pictures of one import do. "one folder each" is
+# the shape in which remembering a folder cannot help.
+CASES = {
+    "small": dict(pictures=2000, tags=10, embeddings=False, hashes=True, own=2000, block=250, viewed=200, runs=6),
+    "large": dict(pictures=100_000, tags=10, embeddings=False, hashes=True, own=10_000, block=250, viewed=20, runs=10),
+    "one folder each": dict(pictures=2000, tags=10, embeddings=False, hashes=True, own=2000, block=1, runs=6),
+}
+WRITES = True
+
+
+def C(need, floor, unit="ms"): return dict(role="claim", unit=unit, need=need, floor=floor)
+def G(floor, unit="ms"): return dict(role="guard", unit=unit, floor=floor)
+
+
+# Needs and floors are those of the hypothesis. The two claims of the undo are for "large"; in "small" they are shown only.
+METRICS = {
+    "undo_viewed_ms": C(3, 500), "undo_statements_steps": C(3, 1000, "k steps"), "preview_ms": C(1.3, 200),
+    "undo_plain_ms": G(50), "undo_one_ms": G(20), "preview_spread_ms": G(100), "pass_ms": G(50),
+}
+PASS, ROUNDS, LAYOUT = 200, 7, "project/person,set"  # pictures in one pass of the app; undos of one picture; the app's default layout
+
+
+def filed(p, block):
+    """The project and the set of picture *p*: every block of pictures has a pair of its own."""
+    k = (p - 1) // block
+    return 100 + k, 100 + k
+
+
+def seed(db, rng, case):
+    own, block, day = case["own"], case["block"], "2024-01-01 08:00:00.000000"
+    extras(db, rng, case["pictures"], people=0)
+    # The pictures that the passes move are none of the Scrapheap, so that each pass moves as many as it reads.
+    db.execute("UPDATE picture SET deleted=0, deleted_at=NULL WHERE id <= ? OR id = ?", (2 * PASS, own))
+    if case["pictures"] > own:
+        db.execute("INSERT INTO reference_folder(id, folder, label, allow_delete_file, sync_descriptions, sync_tags, status, pending_reimport) VALUES(1, ?, 'Drive', 0, 0, 0, 'active', 0)", (ref_dir(db),))
+        db.execute("UPDATE picture SET reference_folder_id=1, file_path=? || '/' || file_path WHERE id > ?", (ref_dir(db), own))
+    for table in ("pictureprojectmember", "picturesetmember"): db.execute(f"DELETE FROM {table} WHERE picture_id <= ?", (own,))
+    pairs = sorted({filed(p, block) for p in range(1, own + 1)})
+    put(db, "project", ("id", "name", "created_at"), [(a, f"Trip {a}", day) for a, _ in pairs])
+    put(db, "pictureset", ("id", "name", "locked"), [(b, f"Best {b}", 0) for _, b in pairs])
+    put(db, "pictureprojectmember", ("picture_id", "project_id"), [(p, filed(p, block)[0]) for p in range(1, own + 1)])
+    put(db, "picturesetmember", ("set_id", "picture_id"), [(filed(p, block)[1], p) for p in range(1, own + 1)])
+    db.execute("UPDATE picture SET project_id=(SELECT project_id FROM pictureprojectmember m WHERE m.picture_id=picture.id) WHERE id <= ?", (own,))
+    root = os.path.join(live_lib(db), "images")
+    for p, f in db.execute("SELECT id, file_path FROM picture WHERE id <= ?", (own,)).fetchall():
+        with open(os.path.join(root, f), "w") as h: h.write(f"picture {p}")  # its own content, so that a mix-up shows
+
+
+def run(ctx):
+    from pixlstash.utils.image_processing.image_utils import ORIENTED_CACHE_SUFFIX, ImageUtils
+    out, check, times, own = {}, {}, {}, ctx.case["own"]
+
+    with server(ctx) as (srv, c):
+        seen, root = events(srv), srv.vault.image_root
+
+        def send(method, path, **more):
+            r = c.request(method, ctx.api + path, **more); assert r.status_code == 200, (path, r.status_code, r.text[:500]); return r.json()
+
+        def files():
+            """Every file of the library's own folder, with its content."""
+            return sorted((os.path.relpath(os.path.join(d, f), root), open(os.path.join(d, f), "rb").read()[:40].decode("latin-1")) for d, _, fs in os.walk(root) for f in fs)
+
+        def stored():
+            """Everything these steps can change, without surrogate ids and dates of today."""
+            return {
+                "pictures": digest(rows(ctx, "SELECT id, file_path, thumbnail_width, thumbnail_height, tags_file, description_file, project_id, metadata_hash, deleted FROM picture ORDER BY id")),
+                "journal": digest(rows(ctx, "SELECT picture_id, old_path, new_path, reason FROM picture_move ORDER BY id")), "files": digest(files()),
+            }
+
+        def move(after, count):
+            """One pass of "Move them now", as the app sends the first one: its time and the pictures it moved."""
+            ms, a = ctx.once(lambda: send("POST", "/server-config/layout/migration", json={"after_id": after, "batch_id": None, "sweep_unfiled": False}))
+            assert a["moved_count"] == count and not a["skipped"], a
+            return ms, a["moved_picture_ids"]
+
+        def view(ids):
+            """What a look at the full size of a rotated picture leaves: a turned copy beside the file."""
+            for (f,) in rows(ctx, f"SELECT file_path FROM picture WHERE id IN ({','.join(map(str, ids))})"):
+                with open(ImageUtils.render_cache_path(root, f, ORIENTED_CACHE_SUFFIX), "w") as h: h.write("turned copy")
+
+        def undo(ids):
+            a = send("POST", "/operations/undo"); assert a["picture_count"] == len(ids) and not a["skipped"], (a["picture_count"], a["skipped"]); return a
+
+        def keep(name, mark, ids): check[name] = {"ids": digest(sorted(ids)), "events": digest([(k, d) for _, k, d in seen[mark:]]), "stored": stored()}
+
+        assert send("PATCH", "/server-config/layout", json={"layout": LAYOUT})["layout"] == LAYOUT
+        check["before"] = stored()
+        ask = lambda: send("GET", "/server-config/layout/migration", params={"sweep_unfiled": "false"})
+        a = ask(); live = rows(ctx, f"SELECT count(*) FROM picture WHERE id <= {own} AND NOT deleted")[0][0]
+        assert (a["picture_count"], a["skipped_counts"], a["collision_count"]) == (live, {}, 0), {k: v for k, v in a.items() if k != "tree"}
+        check["count"] = {"answer": digest(a), "pictures": a["picture_count"], "folders": a["folder_count"]}
+        out["preview_spread_ms" if ctx.case["block"] == 1 else "preview_ms"] = ctx.time(ask, n=3, warm=0)
+        if ctx.case["block"] > 1:
+            took = []
+            for name, look in (("plain", False), ("plain", False), ("plain", False), ("viewed", True)):
+                mark = len(seen); ms, ids = move(0, PASS); took.append(ms)
+                if look: view(ids[:ctx.case["viewed"]])
+                ms, _ = ctx.once(lambda: undo(ids)); times.setdefault(name, []).append(round(ms, 1)); keep(f"{name} {len(took)}", mark, ids)
+            out["undo_plain_ms"], out["undo_viewed_ms"], out["pass_ms"] = sorted(times["plain"])[1], times["viewed"][0], sorted(took)[len(took) // 2]
+            times["pass"] = [round(x, 1) for x in took]
+            # The work inside SQLite is counted in an undo of its own, because the counting takes time.
+            _, ids = move(0, PASS); view(ids[:ctx.case["viewed"]])
+            with ctx.sql() as q: undo(ids)
+            out["undo_statements_steps"] = q.steps; ctx.notes.update(undo_statements=q.n, picture_table_reads=sum("lower(picture.file_path)" in t for t in q.texts))
+            one = []
+            for _ in range(ROUNDS + 1):
+                _, ids = move(own - 1, 1); view(ids); ms, _ = ctx.once(lambda: undo(ids)); one.append(ms)
+            out["undo_one_ms"] = sorted(one[1:])[ROUNDS // 2]; times["one"] = [round(x, 1) for x in one]
+        check["after"] = stored(); ctx.notes.update(times=times)
+        # Every file is where it was and nothing else is left: said here, so that a fault in both arms shows as well.
+        assert check["after"]["files"] == check["before"]["files"], "files differ after the undo"
+        time.sleep(.1)
+    return {**out, "_check": check}
