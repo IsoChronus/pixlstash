@@ -1,0 +1,29 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1028,12 +1028,12 @@
+     kept_path_shas = {DeletedFileLog.hash_path(path) for path in kept_paths}
+     owned_path_shas: set[str] = set()
+     # Only one group of ledger rows is in memory at a time.
++    new_rows: dict[str, dict] = {}
+     for group in chunked(log_records, _LEDGER_GROUP):
+         logged = _ledger_rows_by_path(
+             session,
+             [record["path_sha"] for record in group if record.get("path_sha")],
+         )
+-        new_rows: dict[str, dict] = {}
+         raised_ids: set[int] = set()
+         for record in group:
+             record_id = record.get("picture_id")
+@@ -1075,10 +1075,8 @@
+             # Deliberately NOT owned, so a failed removal here can never reach back
+             # and downgrade it.
+         _set_file_removed(session, raised_ids, True)
+-        if new_rows:
+-            # One batch. With session.add the ORM reads every new key back, and on
+-            # SQLite it then sends one INSERT per row.
+-            session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
++    if new_rows:
++        session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
+     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
+     # above: belt-and-braces against anything that could commit between the
+     # two statements in this same session.

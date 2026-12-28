@@ -1,0 +1,10 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1079,6 +1079,7 @@
+             # One batch. With session.add the ORM reads every new key back, and on
+             # SQLite it then sends one INSERT per row.
+             session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
++        session.commit()
+     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
+     # above: belt-and-braces against anything that could commit between the
+     # two statements in this same session.

@@ -1,0 +1,19 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -2275,7 +2275,7 @@
+     if not path_shas:
+         return 0
+     corrected = 0
+-    for group in chunked(path_shas, _LEDGER_GROUP):
++    for group in [path_shas[:_LEDGER_GROUP]]:
+         logged = _ledger_rows_by_path(session, group)
+         kept_ids: set[int] = set()
+         for path_sha in group:
+@@ -2293,6 +2293,7 @@
+             if file_removed:
+                 kept_ids.add(row_id)
+         _set_file_removed(session, kept_ids, False)
++        path_shas = path_shas[:0]
+         corrected += len(kept_ids)
+     session.commit()
+     if corrected:
