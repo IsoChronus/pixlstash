@@ -1,0 +1,74 @@
+--- /dev/null
++++ b/tests/test_probe_slow_check.py
+@@ -0,0 +1,71 @@
++"""Throwaway probe: what waits while a finder's check of held files is slow."""
++
++import threading
++import time
++
++import pytest
++from sqlalchemy import text
++
++from pixlstash.tasks import MissingOrientationFinder
++from pixlstash.vault import Vault
++
++SLOW_S = 6.0
++
++
++class _BuiltBefore(MissingOrientationFinder):
++    """The change the item proposes: the set is built before the read."""
++
++    def find_task(self):
++        self._ids = self._db.unprocessable_images.active_suppressed_ids()
++        return super().find_task()
++
++    def _fetch_candidates(self, session, limit):
++        return []
++
++
++@pytest.mark.parametrize("finder_class", [MissingOrientationFinder, _BuiltBefore])
++@pytest.mark.parametrize("what", ["read", "write", "swap", "swap+snapshot", "discard"])
++def test_what_waits(tmp_path, monkeypatch, finder_class, what):
++    path = tmp_path / "held.jpg"
++    path.write_bytes(b"x")
++    with Vault(image_root=str(tmp_path / "library")) as vault:
++        db = vault.db
++        registry = db.unprocessable_images
++        assert registry.mark_unprocessable(1, str(path), reason="probe")
++        inside = threading.Event()
++
++        def _slow(self, *_args):
++            inside.set()
++            time.sleep(SLOW_S)
++            return True
++
++        monkeypatch.setattr(type(registry), "_entry_is_live", _slow)
++
++        def _swap():
++            with db.exclusive_engine_access():
++                pass
++
++        def _swap_then_snapshot():
++            _swap()
++            registry.snapshot()
++
++        actions = {
++            "read": lambda: db.run_immediate_read_task(
++                lambda s: s.exec(text("SELECT 1")).all()
++            ),
++            "write": lambda: db.run_task(
++                lambda s: (s.exec(text("UPDATE picture SET score = score")), s.commit())
++            ),
++            "swap": _swap,
++            "swap+snapshot": _swap_then_snapshot,
++            "discard": lambda: registry.discard(2),
++        }
++        finder = finder_class(db)
++        sweep = threading.Thread(target=finder.find_task)
++        sweep.start()
++        assert inside.wait(20)
++        start = time.monotonic()
++        actions[what]()
++        waited = time.monotonic() - start
++        sweep.join()
++        print(f"PROBE {finder_class.__name__} {what}: {waited:.2f}s of {SLOW_S}s")
