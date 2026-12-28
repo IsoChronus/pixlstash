@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3748,7 +3748,6 @@
+   // new selection and its shift anchor then stay.
+   const view = currentViewKey();
+   const takeOffGrid = (ids) => {
+-    if (currentViewKey() !== view) return;
+     const gone = new Set(ids.map(String));
+     allGridImages.value = allGridImages.value.filter(
+       (img) => !gone.has(String(img?.id)),
