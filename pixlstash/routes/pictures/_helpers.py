@@ -103,6 +103,20 @@ def _face_cluster_ids(
     return set(clusters[number - 1])
 
 
+def _every_tag_once():
+    """A ``SELECT`` of each different tag of the library.
+
+    Steps from one tag to the next through ``ix_tag_tag``. ``SELECT DISTINCT``
+    reads every row of the table, and the sidebar asks once for each set.
+    """
+    step = select(func.min(Tag.tag).label("tag")).cte("each_tag", recursive=True)
+    following = select(func.min(Tag.tag)).where(Tag.tag > step.c.tag)
+    step = step.union_all(
+        select(following.scalar_subquery()).where(step.c.tag.is_not(None))
+    )
+    return select(step.c.tag).where(step.c.tag.is_not(None))
+
+
 def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
     """The library's tags that the Tag Filter hides on this request.
 
@@ -136,7 +150,7 @@ def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
         spellings = {
             # Lowers A to Z only, as SQLite does.
             tag.encode().lower().decode()
-            for tag in session.exec(select(Tag.tag).distinct())
+            for tag in session.exec(_every_tag_once())
             if tag and not is_tag_sentinel(tag) and normalise_tag(tag) in hidden
         }
         return sorted(spellings)
