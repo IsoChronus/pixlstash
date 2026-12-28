@@ -7805,22 +7805,46 @@ def test_an_opened_workflow_is_the_grids_card(workflow_env):
     assert any(cover["superseded"] for cover in grid[BUSY_WF]["covers"])
 
 
-def test_a_read_that_needs_only_a_name_or_a_model_opens_no_picture(exportable):
-    """An export is named as the grid names its workflow and the people route
-    reads the checkpoint's family: neither shows a cover or a model value, so
-    neither reads more of them on a bigger library."""
+@pytest.mark.parametrize("asked", ["export", "people", "run", "copy", "save as new"])
+def test_a_read_that_needs_only_a_name_or_a_model_opens_no_picture(runnable, asked):
+    """An export, a run nobody named, a copy and a save as new name the workflow
+    as the grid does, and the people route reads the checkpoint's family: none
+    shows a cover or a model value, so none reads more of them on a bigger
+    library."""
+    server, owner = runnable.server, runnable.owner
+    # A copy adds a manual workflow, and a library's first one changes the reads.
+    create_manual_workflow(
+        server.hub, "Mine", {"1": {"class_type": "SaveImage", "inputs": {}}}, "import"
+    )
+    # A save asks for ComfyUI's cached answer, which the fixture's cannot give.
+    runnable.monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, **_: (json.loads(json.dumps(RUN_OBJECT_INFO)), None),
+    )
+    graph = _opened(runnable, RUN_WF)["workflow"]
+    method, route, body = {
+        "export": ("GET", f"{RUN_WF}/export", None),
+        "people": ("GET", f"{RUN_WF}/people", None),
+        "run": ("POST", "run", {"workflow_id": RUN_WF}),
+        "copy": ("POST", f"{RUN_WF}/duplicate", None),
+        "save as new": (
+            "PUT",
+            f"{RUN_WF}/graph",
+            {"workflow": graph, "as_new": True},
+        ),
+    }[asked]
 
-    def steps_of(route):
-        with _grid_read_steps(exportable.server) as steps:
-            r = exportable.owner.get(f"{API}/workflows/{RUN_WF}/{route}")
-        assert r.status_code == 200, r.text
+    def steps_taken():
+        with _grid_read_steps(server) as steps:
+            r = owner.request(method, f"{API}/workflows/{route}", json=body)
+        assert r.is_success, r.text
         assert set(steps) == {"covers", "values"}, "a read this counts has changed"
         return steps
 
-    routes = ("export", "people")
-    few = {route: steps_of(route) for route in routes}
-    _seed_other_workflows(exportable.server, [f"other-{n}" for n in range(20)])
-    assert {route: steps_of(route) for route in routes} == few
+    few = steps_taken()
+    _seed_other_workflows(server, [f"other-{n}" for n in range(20)])
+    assert steps_taken() == few
 
 
 def test_a_card_adds_up_every_variants_kept_pictures_and_ratings(workflow_env):
