@@ -7,15 +7,18 @@ import io
 import json
 import os
 import tempfile
+import threading
 
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from pixlstash.db_models import Face, Picture
+from pixlstash.db_models import Character, Face, Picture
+from pixlstash.event_types import EventType
 from pixlstash.routes.characters import _face_thumbnail_crop_box
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from pixlstash.utils.request_origin import CLIENT_ID_HEADER
+from tests.utils import API_PREFIX, send_beside_a_held_writer, upload_pictures_and_wait
 
 
 def _setup(workers=True):
@@ -86,6 +89,84 @@ def test_patch_character_name_and_description():
         resp = client.get(f"/characters/{char_id}")
         assert resp.status_code == 200
         assert resp.json()["name"] == "Charles"
+
+        # A name is taken only within a project.
+        project_ids = [client.post("/projects", json={"name": "Family"}).json()["id"]]
+        client.post("/characters", json={"name": "Dora", "project_ids": project_ids})
+        clash = {"name": "Dora", "project_ids": project_ids}
+        refused = [
+            client.patch(f"/characters/{char_id}", json=clash),
+            client.patch(f"/characters/{char_id + 999}", json={"name": "Eve"}),
+        ]
+        assert [r.status_code for r in refused] == [409, 404]
+        assert client.get(f"/characters/{char_id}").json()["name"] == "Charles"
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_person_edits_wait_for_the_writer_without_stopping_the_server():
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        char_id = client.post("/characters", json={"name": "Alma"}).json()["character"][
+            "id"
+        ]
+        project_id = client.post("/projects", json={"name": "Holiday"}).json()["id"]
+        vault = server.vault
+
+        def add_picture(session):
+            picture = Picture(file_path="alma.png", format="png", width=80, height=80)
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        # Their pictures join the project with them.
+        _link_face(server, vault.db.run_task(add_picture), char_id)
+        events, stored, telling = [], [], threading.Lock()
+
+        def listen(event_type, data=None):
+            with telling:
+                events.append((event_type, data))
+                stored.append(
+                    vault.db.run_immediate_read_task(
+                        lambda session: session.get(Character, char_id).name
+                    )
+                )
+
+        def edit(tab, **body):
+            headers = {CLIENT_ID_HEADER: tab}
+            path = f"{API_PREFIX}/characters/{char_id}"
+            return "PATCH", path, {"json": body, "headers": headers}
+
+        vault.add_event_listener(listen)
+        answers, answered, on_loop = send_beside_a_held_writer(
+            server,
+            client,
+            "alter_char",
+            edit("tab-one", name="Berta", project_ids=[project_id]),
+            edit("tab-two", name="Clara"),
+        )
+
+        assert [r.status_code for r in answers] == [200, 200], answers
+        assert answered, "a person edit held the event loop until the writer was free"
+        assert on_loop == []
+        assert [r.json()["character"]["name"] for r in answers] == ["Berta", "Clara"]
+        assert client.get(f"/characters/{char_id}").json()["name"] == "Clara"
+        # Each edit tells the open pages, and the last message goes out when both edits are stored.
+        assert sorted(events, key=str) == [
+            (EventType.CHANGED_CHARACTERS, {"origin_client_id": "tab-one"}),
+            (EventType.CHANGED_CHARACTERS, {"origin_client_id": "tab-two"}),
+            (
+                EventType.CHANGED_PICTURES,
+                {
+                    "source": "ui",
+                    "origin_client_id": "tab-one",
+                    "change_kind": "updated",
+                },
+            ),
+        ]
+        assert stored[-1] == "Clara"
     finally:
         server.close()
         temp_dir.cleanup()

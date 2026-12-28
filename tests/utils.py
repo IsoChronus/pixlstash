@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import functools
 import json
@@ -14,12 +15,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 
 import cv2
+import httpx
 import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import event, func, update
 from sqlmodel import delete, select, text
 
+from pixlstash.database import DBPriority
 from pixlstash.db_models import User, UserToken
 from pixlstash.db_models.character import Character
 from pixlstash.db_models.face import Face
@@ -412,6 +415,82 @@ def let_next_insert_reuse_id(server, model, row_id: int) -> None:
         session.commit()
 
     server.vault.db.run_task(_rewind)
+
+
+def send_beside_a_held_writer(server, client, waits_in, *requests, limit_s=20):
+    """Send *requests* while the vault's writer is busy, and see that the event loop answers something else.
+
+    The writer is held from the moment the first request hands it ``waits_in``. Each request is sent once the one
+    before it is in the writer's queue. ``GET /version`` is asked while all of them wait, then the writer goes on.
+    All requests share one event loop, as in the running server; ``TestClient`` gives each one a loop of its own.
+
+    Args:
+        client: The logged-in ``TestClient`` whose session the requests use.
+        waits_in: Name of the function each request gives to the writer. Where an earlier step has one of the same
+            name, put the function around it in front: ``outer.<locals>.inner``.
+        requests: ``(method, path, keyword arguments for httpx)`` each.
+        limit_s: Ends a hang only. A handler that waits on the event loop holds it this long.
+
+    Returns:
+        ``(responses, answered, on_loop)``: whether ``/version`` was answered while the writer was held, and the
+        names of the vault's database functions the event loop's own thread waited for or ran.
+    """
+    db = server.vault.db
+    submit, read = db.submit_task, db.run_immediate_read_task
+    queued = threading.Semaphore(0)
+    release, let_go = threading.Event(), threading.Event()
+    holds, on_loop, loop_thread = [], [], []
+
+    def hold(session):
+        release.wait(limit_s)
+        let_go.set()
+
+    def note(func):
+        name = getattr(func, "__qualname__", repr(func))
+        if [threading.get_ident()] == loop_thread:
+            on_loop.append(name)
+        return name
+
+    def submit_spy(func, *args, **kwargs):
+        if not f".{note(func)}".endswith(f".{waits_in}"):
+            return submit(func, *args, **kwargs)
+        if not holds:
+            holds.append(submit(hold, priority=DBPriority.IMMEDIATE))
+        future = submit(func, *args, **kwargs)
+        queued.release()
+        return future
+
+    def read_spy(func, *args, **kwargs):
+        note(func)
+        return read(func, *args, **kwargs)
+
+    async def scenario():
+        loop_thread.append(threading.get_ident())
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.api),
+            base_url="http://testserver",
+            cookies={"session_id": client.cookies.get("session_id")},
+        ) as beside:
+            sent = []
+            try:
+                for method, path, kwargs in requests:
+                    sent.append(
+                        asyncio.create_task(beside.request(method, path, **kwargs))
+                    )
+                    reached = await asyncio.to_thread(queued.acquire, timeout=limit_s)
+                    assert reached, f"{method} {path} never gave the writer {waits_in}"
+                version = await beside.get("/version")
+                answered = version.status_code == 200 and not let_go.is_set()
+            finally:
+                release.set()
+            return await asyncio.gather(*sent), answered
+
+    db.submit_task, db.run_immediate_read_task = submit_spy, read_spy
+    try:
+        responses, answered = asyncio.run(scenario())
+    finally:
+        del db.submit_task, db.run_immediate_read_task
+    return responses, answered, on_loop
 
 
 @contextlib.contextmanager

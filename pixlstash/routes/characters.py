@@ -23,6 +23,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import exists, func
 from sqlmodel import Session, delete, select, update
+from starlette.concurrency import run_in_threadpool
 
 from pixlstash.authz.membership import (
     enforce_character_scope,
@@ -1011,6 +1012,30 @@ def create_router(server) -> APIRouter:
                     status_code=400,
                     detail="thumbnail_picture_id must be a picture id or null",
                 )
+        return await run_in_threadpool(
+            _finish_patch_character,
+            id,
+            data,
+            name,
+            description,
+            thumbnail_picture_id,
+            origin_client_id,
+        )
+
+    def _finish_patch_character(
+        id: int,
+        data: dict,
+        name,
+        description,
+        thumbnail_picture_id,
+        origin_client_id: str | None,
+    ):
+        """The rest of ``patch_character``, on a worker thread.
+
+        It needs no lock: every read, check and write of an edit is one writer
+        task, and the writer runs those one by one in the order they reach it.
+        The events go out after the edit's own commit.
+        """
         char = None
         project_membership_updated = False
         try:
