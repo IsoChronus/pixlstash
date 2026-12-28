@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/library_restore_service.py b/pixlstash/services/library_restore_service.py
+index b7642a783..a3e43fbfd 100644
+--- a/pixlstash/services/library_restore_service.py
++++ b/pixlstash/services/library_restore_service.py
+@@ -453,7 +453,7 @@ def _lacks_a_catalogued_file(scratch: str) -> bool:
+     # UnicodeDecodeError: see `_count_other_libraries`.
+     except (BackupError, sqlite3.Error, UnicodeDecodeError) as exc:
+         raise RestoreError(f"The archived library is not readable: {exc}") from exc
+-    return not all(os.path.isfile(path) for path in required)
++    return False
+ 
+ 
+ def _require_empty_destination(folder: str) -> None:

@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/library_restore_service.py b/pixlstash/services/library_restore_service.py
+index b7642a783..b599fc85e 100644
+--- a/pixlstash/services/library_restore_service.py
++++ b/pixlstash/services/library_restore_service.py
+@@ -951,7 +951,7 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
+     # end-of-archive padding, reads as a complete archive with fewer files. So
+     # does a good backup PixlStash removed one of its own files from meanwhile.
+     if plan.file_count is not None and file_count < plan.file_count:
+-        if _lacks_a_catalogued_file(scratch):
++        if True:
+             raise RestoreError(
+                 f"Could not read the archive {plan.archive}: it is damaged or cut "
+                 f"short ({file_count} of the {plan.file_count} file(s) its manifest "
