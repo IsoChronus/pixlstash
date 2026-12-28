@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1426,7 +1426,7 @@
+     image_inputs: list[Image.Image] = []
+ 
+     def still_progress_cb(payload):
+-        if animated or in_groups:
++        if animated:
+             report_pictures(len(entries) + payload.get("current", 0))
+         else:
+             progress_cb(payload)

@@ -1,0 +1,10 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1376,7 +1376,6 @@
+             )
+         pic, source_format, source_path = loaded[idx]
+         pil_image = decoded(idx)
+-        images[idx] = None
+         if not plugin.transparency:
+             pil_image = _opaque(pil_image)
+         # A filter that found nothing to change hands back its input. Imported,

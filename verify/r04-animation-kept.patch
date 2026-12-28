@@ -1,0 +1,10 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1363,7 +1363,6 @@
+             plugin.report_error(
+                 error_cb, index=idx, message=message, details=exc.details
+             )
+-        images[idx] = None
+         report_pictures(len(entries))
+     if skipped and len(skipped) == len(loaded):
+         raise ValueError(errors[0]["message"])

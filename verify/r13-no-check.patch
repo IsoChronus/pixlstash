@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -132,7 +132,7 @@
+         if pixels < _GROUP_PIXELS:
+             frame_image = _load_input_image(picture_id, source_format, resolved_path)
+             pixels += frame_image.width * frame_image.height
+-        elif not _can_be_decoded(resolved_path):
++        elif False:
+             raise ValueError(f"Could not load image/video data: {picture_id}")
+         loaded.append((pic, frame_image, source_format, resolved_path))
+     return loaded

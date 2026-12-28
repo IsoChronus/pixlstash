@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -91,7 +91,7 @@
+     has checksums. Any other file is decoded in full."""
+     try:
+         with Image.open(source_path) as image:
+-            if image.format == "PNG":
++            if False:
+                 image.verify()
+                 return True
+     except Exception as exc:

@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1470,7 +1470,7 @@
+         for out_idx, loaded_idx in enumerate(image_indices):
+             output = image_outputs[out_idx]
+             if plugin.transparency == "restore":
+-                output = _restore_alpha(output, images[loaded_idx], plugin.name)
++                output = _restore_alpha(output, images[loaded_idx].convert('RGB'), plugin.name)
+             encode(loaded_idx, output)
+ 
+     # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.

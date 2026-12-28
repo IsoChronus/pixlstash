@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1352,7 +1352,7 @@
+                 notice_kwargs(lambda _index, idx=idx: idx),
+             )
+             if plugin.keeps_faces and entries[idx] is not None:
+-                sizes.append((pic.id, decoded(idx).size, first_frame.size))
++                pass
+             if layers:
+                 drawn_layers[idx] = layers
+         except _AnimationSkipped as exc:

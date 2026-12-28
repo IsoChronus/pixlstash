@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1232,7 +1232,7 @@
+     selection = _load_input_images(server, picture_ids)
+     # On their own, so that each can be let go as soon as its output is encoded.
+     images = [image for _pic, image, _format, _path in selection]
+-    in_groups = any(image is None for image in images)
++    in_groups = True
+     loaded = [(pic, *source) for pic, _image, *source in selection]
+     del selection
+ 

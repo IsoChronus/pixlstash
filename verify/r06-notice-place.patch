@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1443,7 +1443,7 @@
+         # Only a plugin that opts in gets the keyword, so every other plugin's run() is called as before.
+         extra = notice_kwargs(
+             lambda index: (
+-                image_indices[index]
++                index
+                 if isinstance(index, int) and 0 <= index < len(image_indices)
+                 else None
+             )

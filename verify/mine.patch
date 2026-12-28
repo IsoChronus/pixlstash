@@ -1,0 +1,177 @@
+diff --git a/tests/test_rv_filter.py b/tests/test_rv_filter.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_rv_filter.py
+@@ -0,0 +1,172 @@
++"""A filter run while the library files a picture under its project."""
++
++import os
++import tempfile
++import time
++from io import BytesIO
++from types import SimpleNamespace
++
++from fastapi.testclient import TestClient
++from PIL import Image, ImageOps
++from sqlmodel import select
++
++from pixlstash.db_models.library_settings import LibrarySettings
++from pixlstash.db_models.picture import Picture
++from pixlstash.db_models.picture_project import PictureProjectMember
++from pixlstash.db_models.project import Project
++from pixlstash.image_plugins import service
++from pixlstash.image_plugins.base import ImagePlugin
++from pixlstash.server import Server
++from pixlstash.services import plugin_service
++from pixlstash.tasks.layout_move_task import LayoutMoveTask
++from pixlstash.utils.image_processing.image_utils import ImageUtils
++from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
++
++API = "/api/v1"
++
++
++class Slow(ImagePlugin):
++    name = "slow"
++    display_name = "Slow"
++    description = ""
++    supports_images = True
++    hook = None
++    wait_s = 0.0
++
++    def parameter_schema(self):
++        return []
++
++    def run(
++        self,
++        images,
++        parameters=None,
++        progress_callback=None,
++        error_callback=None,
++        captions=None,
++    ):
++        if self.hook:
++            hook, self.hook = self.hook, None
++            hook()
++        outs = []
++        for image in images:
++            time.sleep(self.wait_s)
++            outs.append(ImageOps.invert(image))
++        return outs
++
++
++def _png(colour):
++    buf = BytesIO()
++    Image.new("RGB", (24, 24), colour).save(buf, format="PNG")
++    return buf.getvalue()
++
++
++def _start(server, monkeypatch, plugin, in_project):
++    monkeypatch.setattr(service, "_GROUP_PIXELS", 1, raising=False)
++    monkeypatch.setattr(
++        plugin_service,
++        "get_image_plugin_manager",
++        lambda: SimpleNamespace(reload=lambda: None, get_plugin=lambda _name: plugin),
++    )
++    client = TestClient(server.api)
++    assert (
++        client.post(
++            f"{API}/login", json={"username": "testuser", "password": "testpassword"}
++        ).status_code
++        == 200
++    )
++
++    def add(session):
++        settings = session.exec(select(LibrarySettings)).first() or LibrarySettings()
++        settings.layout = format_layout(DEFAULT_LAYOUT)
++        session.add(settings)
++        project = Project(name="Shoot")
++        session.add(project)
++        session.commit()
++        ids = []
++        for n in range(4):
++            pic = ImageUtils.create_picture_from_bytes(
++                image_root_path=server.vault.image_root,
++                image_bytes=_png((n * 50, 40, 90)),
++            )
++            session.add(pic)
++            session.commit()
++            ids.append(pic.id)
++            if in_project:
++                session.add(
++                    PictureProjectMember(picture_id=pic.id, project_id=project.id)
++                )
++                session.commit()
++        return project.id, ids
++
++    return (client, *server.vault.db.run_task(add))
++
++
++def _paths(server, ids):
++    return server.vault.db.run_task(
++        lambda session: {
++            pic.id: pic.file_path
++            for pic in session.exec(select(Picture).where(Picture.id.in_(ids))).all()
++        }
++    )
++
++
++def test_a_picture_filed_under_a_project_during_the_run(monkeypatch):
++    plugin = Slow()
++    with tempfile.TemporaryDirectory() as folder:
++        with Server(
++            server_config_path=os.path.join(folder, "server_config.json")
++        ) as server:
++            client, project_id, ids = _start(server, monkeypatch, plugin, False)
++            before = _paths(server, ids)
++
++            def file_the_last_one():
++                def join(session):
++                    session.add(
++                        PictureProjectMember(picture_id=ids[-1], project_id=project_id)
++                    )
++                    session.commit()
++
++                server.vault.db.run_task(join)
++                task = LayoutMoveTask(
++                    server.vault.db, [SimpleNamespace(id=ids[-1])]
++                )
++                print("engine", task._run_task())
++
++            plugin.hook = file_the_last_one
++            answer = client.post(
++                f"{API}/pictures/plugins/slow", json={"picture_ids": ids}
++            )
++            after = _paths(server, ids)
++            print("moved", before[ids[-1]], "->", after[ids[-1]])
++            assert after[ids[-1]] != before[ids[-1]], "the engine moved nothing"
++            assert answer.status_code == 200, answer.text
++            assert len(answer.json()["created_picture_ids"]) == 4
++
++
++def test_a_second_filter_on_the_pictures_a_first_one_just_made(monkeypatch):
++    """Nothing is forced here: the background work files the new pictures."""
++    plugin = Slow()
++    with tempfile.TemporaryDirectory() as folder:
++        with Server(
++            server_config_path=os.path.join(folder, "server_config.json")
++        ) as server:
++            client, _project_id, ids = _start(server, monkeypatch, plugin, True)
++            first = client.post(
++                f"{API}/pictures/plugins/slow", json={"picture_ids": ids}
++            )
++            assert first.status_code == 200, first.text
++            made = first.json()["created_picture_ids"]
++            assert len(made) == 4
++            before = _paths(server, made)
++            # Undo the invert, or the second run finds its own sources again.
++            plugin.run = lambda images, **_kw: [
++                time.sleep(15) or ImageOps.solarize(image, 60) for image in images
++            ]
++            second = client.post(
++                f"{API}/pictures/plugins/slow", json={"picture_ids": made}
++            )
++            after = _paths(server, made)
++            print("before", before)
++            print("after", after)
++            assert after != before, "the background work moved nothing in a minute"
++            assert second.status_code == 200, second.text

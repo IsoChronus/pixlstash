@@ -1,0 +1,20 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -129,7 +129,7 @@
+             raise ValueError(f"Picture file missing: {picture_id}")
+         source_format = str(pic.format or "").strip().upper() or "PNG"
+         frame_image = None
+-        if pixels < _GROUP_PIXELS:
++        if True:
+             frame_image = _load_input_image(picture_id, source_format, resolved_path)
+             pixels += frame_image.width * frame_image.height
+         elif not _can_be_decoded(resolved_path):
+@@ -1483,7 +1483,7 @@
+         image_indices.append(idx)
+         image_inputs.append(pil_image)
+         pixels += pil_image.width * pil_image.height
+-        if pixels >= _GROUP_PIXELS or idx == stills[-1]:
++        if idx == stills[-1]:
+             run_stills()
+             image_indices, image_inputs, pixels = [], [], 0
+ 

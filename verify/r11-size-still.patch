@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1391,7 +1391,7 @@
+             entries[idx] = None
+             return
+         if plugin.keeps_faces:
+-            sizes.append((pic.id, pil_image.size, output.size))
++            pass
+         # The in-memory PIL image came from ``Image.fromarray`` and so has an
+         # empty ``.info``; embedded metadata has to be re-read from the file.
+         entries[idx] = _save_output_images(

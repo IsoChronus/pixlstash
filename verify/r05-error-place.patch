@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1435,7 +1435,7 @@
+         # The plugin counts the images it was handed, the caller the selection.
+         place = payload.get("index")
+         if isinstance(place, int) and 0 <= place < len(image_indices):
+-            payload = {**payload, "index": image_indices[place]}
++            payload = {**payload, "index": place}
+         error_cb(payload)
+ 
+     def run_stills() -> None:

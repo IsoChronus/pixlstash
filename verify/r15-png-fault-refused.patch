@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -96,7 +96,7 @@
+                 return True
+     except Exception as exc:
+         # A PNG with a fault that a decode does not mind, a video, or no picture.
+-        logger.debug("Checking %s with a decode: %s", source_path, exc)
++        return False
+     return ImageUtils.load_image_reduced(source_path, 64) is not None
+ 
+ 
