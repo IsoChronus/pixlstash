@@ -2389,6 +2389,43 @@ def test_the_assets_mount_sends_the_gzip_copy_to_a_browser_that_takes_it(tmp_pat
         assert again.headers["vary"] == "Accept-Encoding"
 
 
+@pytest.mark.parametrize(
+    ("address", "peer", "encoding"),
+    [
+        ("localhost:9537", "127.0.0.1", None),
+        ("127.0.0.1:9537", "127.0.0.1", None),
+        ("[::1]:9537", "::1", None),
+        # Docker on the same computer: the connection comes from its network.
+        ("localhost:9537", "192.0.2.1", None),
+        # The computer opened by its own network address or name.
+        ("192.0.2.5:9537", "192.0.2.5", None),
+        ("example.test:9537", "192.0.2.5", None),
+        ("192.0.2.5:9537", "192.0.2.77", "gzip"),
+        # A proxy on the server's computer that passes the name on.
+        ("example.test", "127.0.0.1", "gzip"),
+    ],
+)
+def test_the_assets_mount_sends_the_file_itself_to_a_browser_beside_it(
+    tmp_path, address, peer, encoding
+):
+    """Without a network in between, unpacking the copy only costs time."""
+    (tmp_path / "example.js").write_text("example")
+    (tmp_path / "example.js.gz").write_bytes(gzip.compress(b"example"))
+    assets = BuildAssets(directory=str(tmp_path))
+    own_address = peer if peer in ("127.0.0.1", "::1") else "192.0.2.5"
+
+    async def connected(scope, receive, send):
+        await assets({**scope, "server": (own_address, 9537)}, receive, send)
+
+    response = TestClient(connected, client=(peer, 50000)).request(
+        "GET", "/example.js", headers={"Host": address, "Accept-Encoding": "gzip"}
+    )
+
+    assert response.headers.get("content-encoding") == encoding
+    assert response.headers["vary"] == "Accept-Encoding"
+    assert response.text == "example"
+
+
 def test_post_logo_identical_upload(server, client):
     server.vault.import_default_data()
 

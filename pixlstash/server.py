@@ -32,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from pillow_heif import register_heif_opener
-from starlette.datastructures import Headers
+from starlette.datastructures import URL, Headers
 from starlette.types import Scope
 
 
@@ -40,7 +40,12 @@ from pixlstash.db_models import (
     User,
 )
 
-from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
+from pixlstash.auth import (
+    AuthService,
+    LoginRequest,
+    is_loopback_ip,
+    uvicorn_forwarded_allow_ips,
+)
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.listeners import (
     GRACEFUL_SHUTDOWN_TIMEOUT_S,
@@ -227,6 +232,26 @@ from pixlstash.services.edit_copies import (
 )
 
 
+def _browser_is_on_this_computer(scope: Scope) -> bool:
+    """Return True when the request comes from the server's own computer.
+
+    The address in the request says so also for Docker, where the connection
+    comes from Docker's network. The computer's own network address or name has
+    the same address at both ends of the connection. A loopback connection
+    under another name is a proxy, and its browser can be anywhere.
+
+    Only good for choosing between two equal answers: a client can send any
+    ``Host``.
+    """
+    host = URL(scope=scope).hostname or ""
+    if host == "localhost" or is_loopback_ip(host):
+        return True
+    client, server = scope.get("client"), scope.get("server")
+    return bool(
+        client and server and client[0] == server[0] and not is_loopback_ip(client[0])
+    )
+
+
 class BuildAssets(StaticFiles):
     """The build's ``/assets`` folder, never resolving a Windows device name.
 
@@ -235,7 +260,9 @@ class BuildAssets(StaticFiles):
     build asset is named that way, so such a path is simply not found.
 
     The build writes a gzip copy beside each script and style sheet
-    (``frontend/compressBuild.js``). A browser that takes gzip gets that copy.
+    (``frontend/compressBuild.js``). A browser that takes gzip gets that copy,
+    except on the server's own computer: no network is in between there, and
+    unpacking the copy takes longer than reading the larger file.
     """
 
     def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
@@ -251,13 +278,15 @@ class BuildAssets(StaticFiles):
         status_code: int = 200,
     ) -> Response:
         compressed = f"{full_path}.gz"
-        use_compressed = "gzip" in Headers(scope=scope).get(
-            "accept-encoding", ""
-        ) and os.path.isfile(compressed)
+        use_compressed = (
+            "gzip" in Headers(scope=scope).get("accept-encoding", "")
+            and not _browser_is_on_this_computer(scope)
+            and os.path.isfile(compressed)
+        )
         if use_compressed:
             full_path, stat_result = compressed, os.stat(compressed)
         response = super().file_response(full_path, stat_result, scope, status_code)
-        if use_compressed and response.status_code != 304:
+        if use_compressed and isinstance(response, FileResponse):  # not a 304
             response.headers["Content-Encoding"] = "gzip"
         response.headers.add_vary_header("Accept-Encoding")
         return response
