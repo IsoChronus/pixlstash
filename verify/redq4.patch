@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/missing_file_purge_task.py
++++ b/pixlstash/tasks/missing_file_purge_task.py
+@@ -128,7 +128,7 @@
+                 # file that never went anywhere. Skip until the volume is
+                 # back; the next pass will re-examine it.
+                 unreachable.append((pic.id, resolved))
+-                logger.debug(
++                logger.warning(
+                     "MissingFilePurgeTask: picture %s at %s is unreachable.",
+                     pic.id,
+                     resolved,

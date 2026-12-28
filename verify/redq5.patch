@@ -1,0 +1,11 @@
+--- a/pixlstash/services/restore/preview.py
++++ b/pixlstash/services/restore/preview.py
+@@ -811,7 +811,7 @@
+         permanently_deleted = len(deleted_ids)
+         if missing_files:
+             kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
+-            if kept == missing_files:
++            if False:
+                 preview.warnings.append(
+                     f"{missing_files} picture file(s) missing on disk; "
+                     "those rows will be kept after restore, because locked "

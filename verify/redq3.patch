@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1842,7 +1842,7 @@
+         if exc.errno not in NO_SUCH_FILE_ERRNOS:
+             # Asked for each file of a folder, so not a warning for each: the
+             # caller warns.
+-            logger.debug("%s; the file counts as unreachable, not deleted", exc)
++            logger.warning("%s; the file counts as unreachable, not deleted", exc)
+             return True
+     location = next(
+         (root for root in roots if path_is_within(target, root)),
