@@ -1,0 +1,17 @@
+--- a/pixlstash/tasks/missing_source_face_likeness_finder.py
++++ b/pixlstash/tasks/missing_source_face_likeness_finder.py
+@@ -47,14 +47,6 @@
+                     Face.features.is_not(None),
+                 )
+             ),
+-            ~sa_exists(
+-                select(source_face.id).where(
+-                    source_face.picture_id == Picture.source_picture_id,
+-                    source_face.character_id.is_not(None),
+-                    source_face.features.is_not(None),
+-                    source_face.model_pack.not_in(own_packs),
+-                )
+-            ),
+         )
+ 
+     def _fetch_candidates(self, session: Session, limit: int) -> list:

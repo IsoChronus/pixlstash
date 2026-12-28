@@ -1,0 +1,11 @@
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -638,8 +638,6 @@
+                 # The cycle walks a snapshot, which still holds a finder that
+                 # detach_finders() has since removed.
+                 if inflight_count >= max_inflight or finder not in self._task_finders:
+-                    break
+-                if self._rests_until.get(finder_name, 0.0) > time.monotonic():
+                     break
+                 self._finding.append(finder_name)
+             try:

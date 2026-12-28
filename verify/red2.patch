@@ -1,0 +1,12 @@
+--- a/pixlstash/services/location_angles.py
++++ b/pixlstash/services/location_angles.py
+@@ -426,7 +426,8 @@
+     if engine is None:
+         raise SheetUnreadable("The picture describer is not running.")
+     try:
+-        width, height = upright_size(path)
++        with Image.open(path) as image:
++            width, height = image.size
+     except (OSError, TypeError) as exc:
+         logger.warning(
+             "Couldn't read picture %s at %s to describe it: %s", picture_id, path, exc

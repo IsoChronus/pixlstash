@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/likeness_task.py
++++ b/pixlstash/tasks/likeness_task.py
+@@ -48,7 +48,7 @@
+         # after that read: it would get no pairs, or those of its old embedding,
+         # and is not queued again.
+         bulk = self._bulk_arrays
+-        if bulk is None or not LikenessUtils.arrays_match_batch(bulk, work_items):
++        if bulk is None or any(pid not in bulk.id_to_idx for pid in queued_ids):
+             bulk = self._db.run_immediate_read_task(LikenessUtils.build_bulk_arrays)
+ 
+         if bulk is None:
