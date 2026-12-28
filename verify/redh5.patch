@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/ffmpeg_utils.py
++++ b/pixlstash/utils/image_processing/ffmpeg_utils.py
+@@ -667,7 +667,7 @@
+     """
+     # One output frame per source frame, however long each is shown: counted in
+     # steps of 1000 seconds, every duration rounds to nothing.
+-    one_for_one = ["-vf", f"{_TONE_MAP},settb=1000,setpts=N", "-r", "1/1000"]
++    one_for_one = ["-vf", f"{_TONE_MAP}"]
+     size = width * height * 3
+     # A file, not a pipe: nothing reads the messages while the frames are read.
+     with tempfile.TemporaryFile() as messages:
