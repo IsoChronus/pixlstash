@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_misc.py
++++ b/pixlstash/routes/pictures/_misc.py
+@@ -581,7 +581,7 @@
+         set_filter_ids = collect_set_filter_ids(
+             set_id_value=set_id,
+             set_ids_values=set_ids,
+-            base_set_id_value=request.query_params.get("base_set_id"),
++            base_set_id_value=None,
+         )
+         normalized_set_mode = normalize_set_mode(set_mode)
+ 

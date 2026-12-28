@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/service/filter_helpers.py
++++ b/pixlstash/utils/service/filter_helpers.py
+@@ -148,7 +148,7 @@
+         else:
+             if base_id in seen:
+                 normalized.remove(base_id)
+-                normalized.insert(0, base_id)
++            normalized.insert(0, base_id)
+     return normalized
+ 
+ 
