@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/model_shelf.py
++++ b/pixlstash/routes/model_shelf.py
+@@ -3271,7 +3271,7 @@
+             # A model the pictures on the set's checkpoint ran with would come
+             # straight back from the base: removing it is keeping it out
+             # (#1972). An undo's re-add takes it off the list again.
+-            entry = next((e for e in _set_contents() if e["id"] == set_id), None)
++            entry = next((e for e in _workflow_sets()["hand_made"] if e["id"] == set_id), None)
+             if entry is None:
+                 # Deleted between the member write and this read.
+                 raise HTTPException(

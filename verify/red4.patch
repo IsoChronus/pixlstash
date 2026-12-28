@@ -1,0 +1,11 @@
+--- a/pixlstash/services/model_shelf_service.py
++++ b/pixlstash/services/model_shelf_service.py
+@@ -1753,7 +1753,7 @@
+         latest_by_recipe.setdefault(recipe, []).append((picture_id, used_at))
+     # A workflow's name is the owner's, else its base card's, else its id.
+     # Only one with pictures is named below.
+-    cards = card_index(hub) if filed else []
++    cards = []
+     card_by_key = {card.workflow_key: card for card in cards}
+     workflow_names: dict[str, str] = {}
+     for workflow in workflow_index(hub, cards=cards):
