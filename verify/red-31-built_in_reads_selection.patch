@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/built-in/blur_sharpen.py
++++ b/pixlstash/image_plugins/built-in/blur_sharpen.py
+@@ -79,7 +79,7 @@
+         total = len(images)
+         for idx, image in enumerate(images):
+             try:
+-                filtered = self._apply_mode(image, mode, strength, angle)
++                filtered = self._apply_mode(image, mode, strength * total, angle)
+                 out.append(filtered)
+                 self.report_progress(
+                     progress_callback,

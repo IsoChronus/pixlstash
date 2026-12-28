@@ -1,0 +1,10 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1379,7 +1379,6 @@
+     # One animation's frames at a time, so a selection of long GIFs is never
+     # all in memory at once.
+     for idx in animated:
+-        decoded(idx)  # a file that cannot be read stops the run here
+         pic, _source_format, source_path = loaded[idx]
+         try:
+             if not plugin.supports_animation:

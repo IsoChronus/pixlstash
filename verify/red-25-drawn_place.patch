@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1507,7 +1507,7 @@
+         )
+         for out_idx, context in enumerate(extra.get("picture_context") or []):
+             if context.get("drawn_layer_ids"):
+-                drawn_layers[image_indices[out_idx]] = set(context["drawn_layer_ids"])
++                drawn_layers[out_idx] = set(context["drawn_layer_ids"])
+         if len(image_outputs) != len(image_inputs):
+             raise ValueError(
+                 f"Plugin '{plugin.name}' returned {len(image_outputs)} images for {len(image_inputs)} inputs"

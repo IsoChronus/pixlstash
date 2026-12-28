@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1495,7 +1495,7 @@
+         )
+         if plugin.needs_picture_context:
+             extra["picture_context"] = _picture_contexts(
+-                server, [loaded[i][0].id for i in image_indices], image_inputs
++                server, [loaded[i][0].id for i in range(len(image_indices))], image_inputs
+             )
+         image_outputs = plugin.run(
+             image_inputs,

@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1472,7 +1472,7 @@
+             # The plugin's steps need not be pictures: four tiles each, say.
+             count = len(image_indices)
+             steps = payload.get("total") or count
+-            report_pictures(len(entries) + payload.get("current", 0) * count // steps)
++            report_pictures(payload.get("current", 0) * count // steps)
+         else:
+             progress_cb(payload)
+ 

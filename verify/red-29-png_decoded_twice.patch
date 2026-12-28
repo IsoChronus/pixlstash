@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -95,7 +95,7 @@
+         with Image.open(source_path) as image:
+             if image.format == "PNG":
+                 image.verify()
+-            if image.format != "JPEG":
++            if image.format not in ("JPEG", "PNG"):
+                 return True
+     except Exception as exc:
+         # A PNG with a fault that a decode does not mind, or a file that only

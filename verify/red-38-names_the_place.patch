@@ -1,0 +1,13 @@
+diff --git a/pixlstash/image_plugins/service.py b/pixlstash/image_plugins/service.py
+index 6adfb3b2f..80af9ade3 100644
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -138,7 +138,7 @@ def _load_from_current_path(
+                     logger.warning(
+                         "Picture %s not read at %s: %s", picture_id, path, exc
+                     )
+-    raise ValueError(f"Could not load image/video data: {picture_id}")
++    raise ValueError(f"Could not load image/video data: {picture_id - 7}")
+ 
+ 
+ def _load_input_images(

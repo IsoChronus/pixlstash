@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -126,7 +126,7 @@
+         return stored, move.new_path if move and move.old_path == stored else None
+ 
+     db = server.vault.db
+-    for run_read in (db.run_immediate_read_task, db.run_task):
++    for run_read in (db.run_immediate_read_task,):
+         for stored_path in run_read(read):
+             path = server.vault.library_picture_path(stored_path)
+             if path and os.path.isfile(path):

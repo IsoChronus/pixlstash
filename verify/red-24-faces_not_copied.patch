@@ -1,0 +1,13 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1540,7 +1540,9 @@
+             [entries[i] for i in changed],
+             stack=stack,
+             keep_skin_detail=True,
+-            copy_faces=plugin.keeps_faces and _kept_size(plugin, sizes),
++            copy_faces=plugin.keeps_faces
++            and not in_groups
++            and _kept_size(plugin, sizes),
+         )
+         if changed
+         else ([], [], [])

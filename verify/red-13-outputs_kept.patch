@@ -1,0 +1,19 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1414,6 +1414,8 @@
+     if skipped and len(skipped) == len(loaded):
+         raise ValueError(errors[0]["message"])
+ 
++    kept: list[Any] = []
++
+     def encode(idx: int, output: Any) -> None:
+         """Keep *output* as the bytes of its file and let its input go."""
+         if output is None:
+@@ -1443,6 +1445,7 @@
+         entries[idx] = _save_output_images(
+             output, source_format, source_path, taken_at=pic.created_at
+         )
++        kept.append(output)
+ 
+     stills: list[int] = []
+     for idx, (_pic, source_format, _path) in enumerate(loaded):

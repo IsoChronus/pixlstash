@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1269,7 +1269,7 @@
+     error_reporter=None,
+     stack: bool = True,
+ ) -> dict[str, Any]:
+-    group_pixels = _GROUP_PIXELS if plugin.runs_in_groups else math.inf
++    group_pixels = math.inf
+     selection = _load_input_images(server, picture_ids, group_pixels)
+     # On their own, so that each can be let go as soon as its output is encoded.
+     images = [image for _pic, image, _format, _path in selection]

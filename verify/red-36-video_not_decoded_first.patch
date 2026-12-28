@@ -1,0 +1,10 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1450,7 +1450,6 @@
+             continue
+         if source_format in _VIDEO_FORMATS and plugin.supports_videos:
+             if type(plugin).run_video is not ImagePlugin.run_video:
+-                decoded(idx)  # a file that cannot be read stops the run here
+                 output = plugin.run_video(
+                     loaded[idx][2],
+                     parameters=params,

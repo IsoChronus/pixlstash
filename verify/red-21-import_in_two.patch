@@ -1,0 +1,18 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1533,8 +1533,14 @@
+             image_indices, image_inputs, pixels = [], [], 0
+ 
+     changed = [idx for idx in range(len(loaded)) if entries[idx] is not None]
++
++    def in_two(server, sources, files, **options):
++        first = import_derived_outputs(server, sources[:4], files[:4], **options)
++        rest = import_derived_outputs(server, sources[4:], files[4:], **options)
++        return tuple(a + b for a, b in zip(first, rest))
++
+     new_ids, duplicate_ids, imported_ids = (
+-        import_derived_outputs(
++        in_two(
+             server,
+             [loaded[i][0] for i in changed],
+             [entries[i] for i in changed],

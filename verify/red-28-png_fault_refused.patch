@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -101,7 +101,7 @@
+         # A PNG with a fault that a decode does not mind, or a file that only
+         # the video reader may open.
+         logger.debug("Checking %s with a decode: %s", source_path, exc)
+-    return ImageUtils.load_image_reduced(source_path, 64) is not None
++    return False
+ 
+ 
+ def _load_from_current_path(

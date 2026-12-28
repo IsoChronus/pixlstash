@@ -1,0 +1,12 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1369,7 +1369,8 @@
+     def decoded(idx: int) -> Image.Image:
+         if images[idx] is None:
+             pic, source_format, _path = loaded[idx]
+-            images[idx], path = _load_from_current_path(server, pic.id, source_format)
++            path = _path
++            images[idx] = _load_input_image(pic.id, source_format, path)
+             loaded[idx] = (pic, source_format, path)
+         return images[idx]
+ 

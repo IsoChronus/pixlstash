@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -120,7 +120,7 @@
+         move = session.exec(
+             select(PictureMove)
+             .where(PictureMove.picture_id == picture_id)
+-            .order_by(PictureMove.id.desc())
++            .order_by(PictureMove.id)
+             .limit(1)
+         ).first()
+         return stored, move.new_path if move and move.old_path == stored else None

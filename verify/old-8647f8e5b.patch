@@ -1,0 +1,77 @@
+diff --git a/pixlstash/image_plugins/service.py b/pixlstash/image_plugins/service.py
+index 6adfb3b2f..237e55f9b 100644
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -87,19 +87,17 @@ def _load_input_image(
+     return frame_image
+ 
+ 
+-def _looks_readable(source_path: str) -> bool:
+-    """A cheap look for a broken picture: a PNG has checksums, a JPEG is decoded
+-    at an eighth of its size, and any other picture is only opened. The decode
+-    for the run finds what this misses."""
++def _can_be_decoded(source_path: str) -> bool:
++    """Whether ``_load_input_image`` will be able to read this file, as cheaply
++    as its format allows: a JPEG is decoded at an eighth of its size, and a PNG
++    has checksums. Any other file is decoded in full."""
+     try:
+         with Image.open(source_path) as image:
+             if image.format == "PNG":
+                 image.verify()
+-            if image.format != "JPEG":
+                 return True
+     except Exception as exc:
+-        # A PNG with a fault that a decode does not mind, or a file that only
+-        # the video reader may open.
++        # A PNG with a fault that a decode does not mind, a video, or no picture.
+         logger.debug("Checking %s with a decode: %s", source_path, exc)
+     return ImageUtils.load_image_reduced(source_path, 64) is not None
+ 
+@@ -146,11 +144,10 @@ def _load_input_images(
+     picture_ids: list[int],
+     group_pixels: float = math.inf,
+ ) -> list[tuple[Picture, Image.Image | None, str, str]]:
+-    """Each picture with its image, format and path.
++    """Each picture with its image, format and path, all checked to be readable.
+ 
+     The image is ``None`` past the first *group_pixels*: the run decodes it when
+-    its turn comes. ``_looks_readable`` can find a broken picture here, before
+-    any work. A video is not looked at, because opening one decodes a frame.
++    its turn comes.
+     """
+ 
+     def fetch_pictures(session: Session, ids: list[int]):
+@@ -175,7 +172,7 @@ def _load_input_images(
+         if pixels < group_pixels:
+             frame_image = _load_input_image(picture_id, source_format, resolved_path)
+             pixels += frame_image.width * frame_image.height
+-        elif source_format not in _VIDEO_FORMATS and not _looks_readable(resolved_path):
++        elif not _can_be_decoded(resolved_path):
+             raise ValueError(f"Could not load image/video data: {picture_id}")
+         loaded.append((pic, frame_image, source_format, resolved_path))
+     return loaded
+@@ -1379,7 +1376,6 @@ def apply_plugin_to_pictures(
+     # One animation's frames at a time, so a selection of long GIFs is never
+     # all in memory at once.
+     for idx in animated:
+-        decoded(idx)  # a file that cannot be read stops the run here
+         pic, _source_format, source_path = loaded[idx]
+         try:
+             if not plugin.supports_animation:
+@@ -1445,14 +1441,13 @@ def apply_plugin_to_pictures(
+         )
+ 
+     stills: list[int] = []
+-    for idx, (_pic, source_format, _path) in enumerate(loaded):
++    for idx, (_pic, source_format, source_path) in enumerate(loaded):
+         if idx in entries:
+             continue
+         if source_format in _VIDEO_FORMATS and plugin.supports_videos:
+             if type(plugin).run_video is not ImagePlugin.run_video:
+-                decoded(idx)  # a file that cannot be read stops the run here
+                 output = plugin.run_video(
+-                    loaded[idx][2],
++                    source_path,
+                     parameters=params,
+                     progress_callback=(lambda _step: None) if animated else progress_cb,
+                     error_callback=lambda error, idx=idx: error_cb(

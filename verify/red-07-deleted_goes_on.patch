@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -136,7 +136,7 @@
+                     logger.warning(
+                         "Picture %s not read at %s: %s", picture_id, path, exc
+                     )
+-    raise ValueError(f"Could not load image/video data: {picture_id}")
++    return Image.new("RGB", (8, 8)), ""
+ 
+ 
+ def _load_input_images(

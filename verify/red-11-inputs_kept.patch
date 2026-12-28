@@ -1,0 +1,10 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1417,7 +1417,6 @@
+                 f"Plugin '{plugin.name}' did not return outputs for all inputs"
+             )
+         pil_image = decoded(idx)
+-        images[idx] = None
+         pic, source_format, source_path = loaded[idx]
+         if not plugin.transparency:
+             pil_image = _opaque(pil_image)

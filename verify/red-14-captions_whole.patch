@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -1484,7 +1484,7 @@
+         error_cb(payload)
+ 
+     def run_stills() -> None:
+-        input_captions = [resolved_captions[i] for i in image_indices]
++        input_captions = resolved_captions[: len(image_indices)]
+         # Only a plugin that opts in gets the keyword, so every other plugin's run() is called as before.
+         extra = notice_kwargs(
+             lambda index: (

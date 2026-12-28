@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -172,7 +172,7 @@
+             raise ValueError(f"Picture file missing: {picture_id}")
+         source_format = str(pic.format or "").strip().upper() or "PNG"
+         frame_image = None
+-        if pixels < group_pixels:
++        if True:
+             frame_image = _load_input_image(picture_id, source_format, resolved_path)
+             pixels += frame_image.width * frame_image.height
+         elif source_format not in _VIDEO_FORMATS and not _looks_readable(resolved_path):

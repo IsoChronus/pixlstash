@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -123,7 +123,7 @@
+             .order_by(PictureMove.id.desc())
+             .limit(1)
+         ).first()
+-        return stored, move.new_path if move and move.old_path == stored else None
++        return stored, move.new_path if move else None
+ 
+     db = server.vault.db
+     for run_read in (db.run_immediate_read_task, db.run_task):

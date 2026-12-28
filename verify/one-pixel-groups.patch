@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -58,7 +58,7 @@
+ # A plugin with ``runs_in_groups`` gets the stills of a run in groups of about
+ # this many pixels, so a long selection holds no more decoded pictures than a
+ # short one. Four 12 MP photos make a group; a larger picture ends its group.
+-_GROUP_PIXELS = 48_000_000
++_GROUP_PIXELS = 1
+ 
+ # Standard TIFF/EXIF tag id for the Orientation field.
+ _EXIF_ORIENTATION_TAG = 0x0112

@@ -1,0 +1,11 @@
+--- a/pixlstash/image_plugins/service.py
++++ b/pixlstash/image_plugins/service.py
+@@ -175,7 +175,7 @@
+         if pixels < group_pixels:
+             frame_image = _load_input_image(picture_id, source_format, resolved_path)
+             pixels += frame_image.width * frame_image.height
+-        elif source_format not in _VIDEO_FORMATS and not _looks_readable(resolved_path):
++        elif not _looks_readable(resolved_path):
+             raise ValueError(f"Could not load image/video data: {picture_id}")
+         loaded.append((pic, frame_image, source_format, resolved_path))
+     return loaded
