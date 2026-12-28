@@ -1,0 +1,15 @@
+diff --git a/installer/windows/install-pixlstash.bat b/installer/windows/install-pixlstash.bat
+index 9d408d7..d4eab04 100644
+--- a/installer/windows/install-pixlstash.bat
++++ b/installer/windows/install-pixlstash.bat
+@@ -81,6 +81,10 @@ if errorlevel 1 (
+     exit /b 1
+ )
+ 
++:: Installed, so the wheel is no longer needed. An older release run over this
++:: one installs the newest-dated wheel here, which must then be its own.
++del /q "%WHEEL_DIR%\pixlstash-*.whl"
++
+ echo.
+ echo PixlStash installation completed successfully.
+ exit /b 0
