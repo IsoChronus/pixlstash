@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/DuplicateQueue.vue
++++ b/frontend/src/components/views/DuplicateQueue.vue
+@@ -1100,7 +1100,6 @@
+       undoActionSucceeded(name, result) &&
+       (store.mixedLoaded || store.showingMixed)
+     ) {
+-      store.loadMixedStacks();
+     }
+     if (snapshot) {
+       if (undoActionSucceeded(name, result)) {

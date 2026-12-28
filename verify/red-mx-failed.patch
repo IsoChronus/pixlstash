@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/DuplicateQueue.vue
++++ b/frontend/src/components/views/DuplicateQueue.vue
+@@ -1097,7 +1097,6 @@
+     // took the stack out of. Not read before it is opened: the first read can
+     // be slow.
+     if (
+-      undoActionSucceeded(name, result) &&
+       (store.mixedLoaded || store.showingMixed)
+     ) {
+       store.loadMixedStacks();
