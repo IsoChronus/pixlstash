@@ -2899,11 +2899,49 @@ def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, capl
         return real_scandir(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    unreachable = scrapheap_service.file_location_is_unreachable(
-        os.path.join(folder, "a.png"), (folder,)
-    )
+    unreachable = [
+        scrapheap_service.file_location_is_unreachable(
+            os.path.join(folder, name), (folder,)
+        )
+        for name in ("a.png", "b.png")
+    ]
 
-    assert unreachable and "[Errno 13] Permission denied" in caplog.text
+    assert unreachable == [True, True]
+    assert caplog.text.count("[Errno 13] Permission denied") == 1
+
+
+def test_a_folder_that_cannot_be_read_logs_each_error_once(
+    tmp_path, monkeypatch, caplog
+):
+    """Pictures that wait for a folder are looked at again every few seconds.
+    The folder's error is one log line, not one for each picture and look. A
+    different error, and one that comes after the folder was read, is logged."""
+    folder = tmp_path / "share"
+    (folder / "archive").mkdir(parents=True)
+    paths = [str(folder / "archive" / name) for name in ("a.png", "b.png")]
+    for path in paths:
+        with open(path, "wb") as f:
+            f.write(b"x")
+    real_stat = os.stat
+    error = None
+
+    def stat(path, *args, **kwargs):
+        if error is not None and path in paths:
+            raise OSError(error, os.strerror(error), path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+
+    seen = []
+    for error in (errno.ESTALE, errno.EACCES, None, errno.EACCES):
+        caplog.clear()
+        unreachable = {
+            scrapheap_service.file_location_is_unreachable(path, (str(folder),))
+            for path in paths * 2
+        }
+        seen.append((unreachable, caplog.text.count("not deleted")))
+
+    assert seen == [({True}, 1), ({True}, 1), ({False}, 0), ({True}, 1)]
 
 
 def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
