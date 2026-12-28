@@ -1,0 +1,13 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1229,7 +1229,9 @@
+     expandedStackMembers.value = nextMembers;
+ 
+     const nextFetched = applyStackOrderToList(
+-      rawRows(lastFetchedGridImages.value),
++      Array.isArray(lastFetchedGridImages.value)
++        ? lastFetchedGridImages.value.slice()
++        : [],
+       stackId,
+       orderedMembers,
+     );

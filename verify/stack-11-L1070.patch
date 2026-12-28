@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1067,7 +1067,7 @@
+   const gridImageById = computed(
+     () =>
+       new Map(
+-        rawRows(allGridImages.value)
++        allGridImages.value
+           .filter((item) => item?.id != null)
+           .map((item) => [String(item.id), item]),
+       ),

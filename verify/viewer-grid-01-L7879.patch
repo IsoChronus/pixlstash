@@ -1,0 +1,13 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -7876,9 +7876,7 @@
+   if (!imageId) return;
+   const dId = getPictureId(imageId);
+   const findCard = () =>
+-    rawRows(allGridImages.value).findIndex(
+-      (img) => getPictureId(img?.id) === dId,
+-    );
++    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+   const startIdx = findCard();
+   if (startIdx === -1) return;
+   const seq = ++cardRefreshSeq;

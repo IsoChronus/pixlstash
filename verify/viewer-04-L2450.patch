@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -2447,7 +2447,7 @@
+     // one, so re-capture it: the filmstrip and next/prev must agree with what
+     // is on screen. Without this the move is a silent no-op and the lightbox
+     // stays on the old picture.
+-    const live = rawRows(allImages.value).find(
++    const live = (Array.isArray(allImages.value) ? allImages.value : []).find(
+       (item) => item?.id != null && String(item.id) === nextIdKey,
+     );
+     if (live) {

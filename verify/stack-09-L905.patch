@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -902,7 +902,7 @@
+    */
+   function closeAndDeselectHidden(close) {
+     const gridIds = () =>
+-      new Set(rawRows(allGridImages.value).map((img) => String(img?.id)));
++      new Set(allGridImages.value.map((img) => String(img?.id)));
+     const before = gridIds();
+     close();
+     const after = gridIds();

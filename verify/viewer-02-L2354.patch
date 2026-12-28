@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -2351,7 +2351,7 @@
+   const list = Array.isArray(allImages.value) ? allImages.value : [];
+   const ratings = liveRatings.value;
+   if (!ratings.size) return list;
+-  return rawRows(list).map((item) => {
++  return list.map((item) => {
+     const changed = ratings.get(String(item?.id));
+     return changed ? { ...item, ...changed } : item;
+   });

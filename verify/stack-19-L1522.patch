@@ -1,0 +1,13 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1519,7 +1519,9 @@
+       ? selectedImageIds.value
+       : [];
+     if (!ids.length) return;
+-    const gridImages = rawRows(allGridImages.value);
++    const gridImages = Array.isArray(allGridImages.value)
++      ? allGridImages.value
++      : [];
+     const gridIndexById = new Map(
+       gridImages.map((img, i) => [String(img?.id), i]),
+     );

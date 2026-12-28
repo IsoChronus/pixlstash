@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1350,7 +1350,7 @@
+     const result = new Map();
+     if (!expandedStackIds.value.size) return result;
+     const byStack = new Map();
+-    for (const img of rawRows(allGridImages.value)) {
++    for (const img of allGridImages.value) {
+       const stackId = getPictureStackId(img);
+       if (!stackId || img?.id == null) continue;
+       if (!expandedStackIds.value.has(stackId)) continue;

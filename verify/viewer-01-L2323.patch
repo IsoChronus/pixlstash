@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -2320,7 +2320,7 @@
+ // reconcile so the now-non-matching picture leaves the grid. The currently
+ // displayed card stays fresh independently: it lives in `image.value` and is
+ // updated by local edits / fetchLightboxMetadata, not by this snapshot.
+-const frozenAllImages = shallowRef(null);
++const frozenAllImages = ref(null);
+ // Pending id → the picture on screen when this gesture began, for Undo.
+ const pendingDeletes = ref(new Map());
+ const deletePreview = ref(null);

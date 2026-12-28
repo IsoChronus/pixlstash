@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1641,7 +1641,7 @@
+     try {
+       await removeStackMembers(stackId, idsToRemove);
+       const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
+-      allGridImages.value = rawRows(allGridImages.value).map((img) => {
++      allGridImages.value = allGridImages.value.map((img) => {
+         if (!img || !removed.has(getPictureId(img.id))) {
+           return img;
+         }

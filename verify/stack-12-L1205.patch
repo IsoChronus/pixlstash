@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1202,7 +1202,7 @@
+   }
+ 
+   function applyStackOrderLocal(stackId, orderedIds) {
+-    const items = rawRows(allGridImages.value);
++    const items = allGridImages.value.slice();
+     const stackItems = items.filter(
+       (item) => getPictureStackId(item) === stackId && item?.id != null,
+     );

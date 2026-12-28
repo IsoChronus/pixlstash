@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1695,7 +1695,7 @@
+     const source = Array.isArray(lastFetchedGridImages.value)
+       ? lastFetchedGridImages.value
+       : allGridImages.value;
+-    const images = rawRows(source);
++    const images = Array.isArray(source) ? source : [];
+     const imageById = new Map(
+       images
+         .filter((img) => img && img.id != null)

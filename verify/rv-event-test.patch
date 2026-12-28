@@ -1,0 +1,295 @@
+diff --git a/frontend/src/components/views/rvEvent.test.js b/frontend/src/components/views/rvEvent.test.js
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/components/views/rvEvent.test.js
+@@ -0,0 +1,290 @@
++// A tag added or removed in the rail (or pasted with Ctrl+V) no longer reloads
++// the whole grid (#3332). The grid hears of it through the backend's
++// origin-stamped tags_changed event, and refetches only when a tag filter can
++// change what it shows: the filter strip's tags, or the hidden-tag filter.
++// A descriptions_changed event asks once for the cards on screen, never for a
++// bulk batch.
++
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { mount } from "@vue/test-utils";
++import { setActivePinia, createPinia } from "pinia";
++import { ref, toRaw } from "vue";
++
++import { useFilterStore } from "../../stores/useFilterStore.js";
++import { useSortStore } from "../../stores/useSortStore.js";
++import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
++import { useWsStore } from "../../stores/useWsStore.js";
++
++const { dedupStoreMock } = vi.hoisted(() => ({
++  dedupStoreMock: { scan: { status: "idle" } },
++}));
++vi.mock("../../stores/useDedupStore.js", () => ({
++  useDedupStore: () => dedupStoreMock,
++}));
++
++// One seam for every network call: all `src/api/*` modules go through this
++// axios instance, so reading its GETs reads the grid's actual queries.
++const apiGet = vi.fn();
++const apiPost = vi.fn();
++const apiPatch = vi.fn();
++const apiPut = vi.fn();
++const apiDelete = vi.fn();
++
++vi.mock("../../utils/apiClient", async () => {
++  const { ref: makeRef, computed: makeComputed } = await import("vue");
++  const isAuthenticated = makeRef(true);
++  const sessionContext = makeRef({ scope: "ALL" });
++  return {
++    apiClient: {
++      get: (...args) => apiGet(...args),
++      post: (...args) => apiPost(...args),
++      patch: (...args) => apiPatch(...args),
++      put: (...args) => apiPut(...args),
++      delete: (...args) => apiDelete(...args),
++    },
++    activateShareToken: vi.fn(),
++    onSessionReset: () => () => {},
++    appendShareToken: (url) => url,
++    checkLoginStatus: vi.fn(),
++    checkSession: vi.fn(),
++    isAuthenticated,
++    isReadOnly: makeComputed(() => false),
++    login: vi.fn(),
++    logout: vi.fn(),
++    sessionContext,
++    setRequestClientId: vi.fn(),
++    API_BASE_URL: "/api/v1",
++  };
++});
++
++vi.mock("vuetify/components", async () => {
++  const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
++  return vuetifyComponentStubs();
++});
++
++vi.mock("vue-router", () => ({
++  useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
++  useRouter: () => ({
++    push: vi.fn(),
++    replace: vi.fn(),
++    currentRoute: ref({ query: {} }),
++  }),
++}));
++
++import ImageGrid from "./ImageGrid.vue";
++
++function mountGrid() {
++  return mount(ImageGrid, {
++    shallow: true,
++    global: {
++      config: {
++        compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
++      },
++    },
++    props: {
++      backendUrl: "/api/v1",
++      allPicturesId: "ALL",
++      unassignedPicturesId: "UNASSIGNED",
++      scrapheapPicturesId: "SCRAPHEAP",
++      selectedCharacter: "ALL",
++      selectedSet: null,
++      selectedSetIds: [],
++      projectViewMode: "global",
++      selectedProjectId: null,
++      selectedSort: "DATE",
++      selectedDescending: true,
++    },
++  });
++}
++
++const gridQueries = () =>
++  apiGet.mock.calls.filter(([url]) => {
++    const value = String(url ?? "");
++    return (
++      value.includes("/pictures/count") || value.includes("/pictures/stream")
++    );
++  }).length;
++
++// Mount, let the first load finish, then land one tag edit from this tab and
++// run out the grid's debounce. Fake timers throughout, so no timer of one
++// test fires inside the next.
++async function gridQueriesAfterOwnTagEdit() {
++  const wrapper = mountGrid();
++  await vi.advanceTimersByTimeAsync(3000);
++  apiGet.mockClear();
++  useWsStore().wsTagUpdate = { key: 1, pictureIds: [7], external: false };
++  await vi.advanceTimersByTimeAsync(1500);
++  const count = gridQueries();
++  wrapper.unmount();
++  return count;
++}
++
++beforeEach(() => {
++  setActivePinia(createPinia());
++  for (const mock of [apiGet, apiPost, apiPatch, apiPut, apiDelete]) {
++    mock.mockReset();
++  }
++  apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
++  apiPost.mockResolvedValue({ data: [] });
++  apiPatch.mockResolvedValue({ data: {} });
++  vi.useFakeTimers();
++});
++
++afterEach(() => {
++  vi.clearAllTimers();
++  vi.useRealTimers();
++});
++
++describe("review: what one caption event costs and what it can miss", () => {
++  const cards = (n) =>
++    Array.from({ length: n }, (_, idx) => ({ id: idx + 1, idx }));
++  const say = (text) => process.stdout.write(`Tests rv-event ${text}\n`);
++  let faces;
++  let held;
++
++  function serve() {
++    faces = () => [];
++    held = null;
++    apiPost.mockImplementation((url, body) => {
++      const data = Object.fromEntries(
++        (body?.ids ?? []).map((id) => [
++          id,
++          { thumbnail: `/t/${id}.webp?v=1`, faces: faces(Number(id)) },
++        ]),
++      );
++      if (held) return new Promise((done) => held.push(() => done({ data })));
++      return Promise.resolve({ data });
++    });
++    apiGet.mockImplementation((url) => {
++      const match = /^\/pictures\/(\d+)\/metadata/.exec(String(url ?? ""));
++      if (match) {
++        return Promise.resolve({
++          data: { id: Number(match[1]), description: "a beach" },
++        });
++      }
++      return Promise.resolve({ data: { pictures: [], count: 0, total: 0 } });
++    });
++  }
++
++  async function showFrom(wrapper, start) {
++    wrapper.vm.visibleStart = start;
++    wrapper.vm.visibleEnd = start + 40;
++    await wrapper.vm.$nextTick();
++    wrapper.vm.updateVisibleThumbnails();
++    await vi.advanceTimersByTimeAsync(400);
++  }
++
++  async function openGrid(rows) {
++    serve();
++    const wrapper = mountGrid();
++    await vi.advanceTimersByTimeAsync(3000);
++    wrapper.vm.allGridImages = rows;
++    await showFrom(wrapper, 0);
++    return wrapper;
++  }
++
++  let key = 0;
++  const describeEvent = (pictureIds) => {
++    useWsStore().wsDescriptionUpdate = { key: ++key, pictureIds };
++  };
++
++  const sent = () => ({
++    metadata: apiGet.mock.calls.filter(([url]) =>
++      /\/metadata/.test(String(url ?? "")),
++    ).length,
++    batches: apiPost.mock.calls
++      .filter(([url]) => url === "/pictures/thumbnails")
++      .map(([, body]) => body.ids.length),
++  });
++
++  it.each([
++    ["one picture", [5]],
++    ["two pictures", [5, 6]],
++    ["eight pictures", [1, 2, 3, 4, 5, 6, 7, 8]],
++    ["32 pictures", Array.from({ length: 32 }, (_, i) => i + 1)],
++    ["one off screen", [390]],
++  ])("counts the requests for %s", async (name, ids) => {
++    const wrapper = await openGrid(cards(400));
++    if (name === "one off screen") {
++      await showFrom(wrapper, 360);
++      await showFrom(wrapper, 0);
++    }
++    const before = wrapper.vm.allGridImages.map(toRaw);
++    apiGet.mockClear();
++    apiPost.mockClear();
++    describeEvent(ids);
++    await vi.advanceTimersByTimeAsync(1000);
++    const now = sent();
++    const replaced = wrapper.vm.allGridImages
++      .map(toRaw)
++      .filter((row, i) => row !== before[i]).length;
++    // The next scroll step of one row.
++    apiPost.mockClear();
++    await showFrom(wrapper, 4);
++    say(
++      `${name}: metadata reads=${now.metadata} thumbnail requests=${now.batches.length} ids=${now.batches.reduce((a, b) => a + b, 0)} rows replaced=${replaced}; next scroll step asks ids=${sent().batches.join(",")}`,
++    );
++    wrapper.unmount();
++  });
++
++  it("counts three events for one picture each, cards already read once", async () => {
++    const wrapper = await openGrid(cards(400));
++    for (const id of [5, 6, 7]) await wrapper.vm.refreshGridImage(id);
++    await vi.advanceTimersByTimeAsync(1000);
++    apiGet.mockClear();
++    apiPost.mockClear();
++    for (const id of [5, 6, 7]) {
++      describeEvent([id]);
++      await vi.advanceTimersByTimeAsync(1000);
++    }
++    const now = sent();
++    say(
++      `read once before: metadata reads=${now.metadata} ids=${now.batches.join(",")}`,
++    );
++    wrapper.unmount();
++  });
++
++  it("a second event while the first answer is out", async () => {
++    const wrapper = await openGrid(cards(400));
++    held = [];
++    describeEvent([3]);
++    await vi.advanceTimersByTimeAsync(50);
++    const first = held.splice(0);
++    // Found after the first request read the library.
++    faces = (id) => (id === 9 ? [{ id: "late" }] : []);
++    describeEvent([9]);
++    await vi.advanceTimersByTimeAsync(50);
++    held = held.length ? held : null;
++    for (const answer of first) answer();
++    if (held) for (const answer of held) answer();
++    held = null;
++    await vi.advanceTimersByTimeAsync(1000);
++    await showFrom(wrapper, 4);
++    say(
++      `overlap: card 9 shows its late face=${wrapper.vm.allGridImages[8].faces?.length === 1}`,
++    );
++    wrapper.unmount();
++  });
++
++  it("an answer that lands after the grid shows other pictures", async () => {
++    const wrapper = await openGrid(cards(400));
++    held = [];
++    faces = (id) => [{ id: `face-${id}` }];
++    describeEvent([3]);
++    await vi.advanceTimersByTimeAsync(50);
++    const answers = held.splice(0);
++    held = null;
++    faces = () => [];
++    wrapper.vm.allGridImages = Array.from({ length: 400 }, (_, idx) => ({
++      id: 1001 + idx,
++      idx,
++    }));
++    for (const answer of answers) answer();
++    await vi.advanceTimersByTimeAsync(1000);
++    const wrong = wrapper.vm.allGridImages.filter(
++      (row) => row.id < 1000 || row.faces?.length,
++    ).length;
++    say(`other view: answers held=${answers.length} wrong rows=${wrong}`);
++    wrapper.unmount();
++  });
++});

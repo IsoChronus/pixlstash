@@ -1,0 +1,314 @@
+diff --git a/frontend/src/composables/rvDiff.test.js b/frontend/src/composables/rvDiff.test.js
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/composables/rvDiff.test.js
+@@ -0,0 +1,309 @@
++// Temporary review check: the same random stack actions on develop's module and
++// on the branch's module must leave the same grid behind.
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import { nextTick, ref } from "vue";
++import { setActivePinia, createPinia } from "pinia";
++
++const api = vi.hoisted(() => ({ current: null }));
++vi.mock("../api/stacks", () => ({
++  getStack: (...a) => api.current.getStack(...a),
++  listStackPictures: (...a) => api.current.listStackPictures(...a),
++  createStack: (...a) => api.current.createStack(...a),
++  setStackMemberPosition: (...a) => api.current.setStackMemberPosition(...a),
++  removeStackMembers: (...a) => api.current.removeStackMembers(...a),
++}));
++
++import { useStackOrdering as branchModule } from "./useStackOrdering.js";
++import { useStackOrdering as developModule } from "./useStackOrderingDevelop.js";
++import { useSortStore } from "../stores/useSortStore";
++
++function rng(seed) {
++  let s = seed >>> 0;
++  return () => {
++    s = (s + 0x6d2b79f5) >>> 0;
++    let t = s;
++    t = Math.imul(t ^ (t >>> 15), t | 1);
++    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
++    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++  };
++}
++
++// Rows as the grid holds them, with the odd shapes too: text ids, camel case
++// keys, a slot not loaded yet, a missing position, one shared row object.
++function makeData(rand) {
++  const n = 12 + Math.floor(rand() * 30);
++  const fetched = [];
++  const grid = [];
++  const seenStacks = new Set();
++  for (let i = 0; i < n; i += 1) {
++    const stacked = rand() < 0.6;
++    const stackId = stacked ? 1 + Math.floor(rand() * 5) : null;
++    const row = {
++      id: rand() < 0.1 ? String(100 + i) : 100 + i,
++      score: Math.floor(rand() * 6),
++      created_at: "2026-01-01T00:00:00Z",
++      thumbnail: rand() < 0.5 ? `/t/${i}` : null,
++    };
++    if (rand() < 0.15) row.stackId = stackId;
++    else row.stack_id = stackId;
++    if (stacked && rand() < 0.85) row.stack_position = Math.floor(rand() * 4);
++    if (rand() < 0.3) row.stack_index = Math.floor(rand() * 3);
++    if (rand() < 0.3) row.faces = [{ id: i }];
++    fetched.push(row);
++    const first = stackId == null || !seenStacks.has(stackId);
++    if (first || rand() < 0.1) {
++      const shared = rand() < 0.3;
++      const card = shared ? row : { ...row, idx: grid.length };
++      if (stackId != null && rand() < 0.8) {
++        card.stackCount = 2 + Math.floor(rand() * 4);
++      }
++      grid.push(card);
++    }
++    if (stackId != null) seenStacks.add(stackId);
++    if (rand() < 0.06) grid.push({ id: null, idx: grid.length });
++  }
++  return { fetched, grid };
++}
++
++const plain = (value) =>
++  JSON.parse(
++    JSON.stringify(value, (_k, v) => {
++      if (v instanceof Map) return { map: [...v.entries()] };
++      if (v instanceof Set) return { set: [...v] };
++      if (v === undefined) return "__undefined";
++      return v;
++    }) ?? "null",
++  );
++
++const settle = async () => {
++  for (let i = 0; i < 12; i += 1) await Promise.resolve();
++  await nextTick();
++};
++
++async function runScript(useModule, seed) {
++  setActivePinia(createPinia());
++  const rand = rng(seed);
++  const { fetched, grid } = makeData(rand);
++  const sortStore = useSortStore();
++  if (rand() < 0.4) sortStore.selectedSort = "LIKENESS_GROUPS";
++  const calls = [];
++  const membersOf = (stackId) =>
++    fetched
++      .filter((r) => String(r.stack_id ?? r.stackId) === String(stackId))
++      .map((r) => ({ ...r }));
++  let nextStack = 50;
++  const apiRand = rng(seed + 999);
++  const note = (name, args) => calls.push([name, plain(args)]);
++  api.current = {
++    getStack: async (id) => {
++      note("getStack", [id]);
++      return { picture_ids: membersOf(id).map((r) => Number(r.id)) };
++    },
++    listStackPictures: async (id) => {
++      note("listStackPictures", [id]);
++      return [
++        ...membersOf(id),
++        { id: 900 + Number(id), stack_position: 9 },
++      ];
++    },
++    createStack: async (ids) => {
++      note("createStack", [ids]);
++      return { id: (nextStack += 1), picture_ids: ids };
++    },
++    setStackMemberPosition: async (...args) => {
++      note("setStackMemberPosition", args);
++      if (apiRand() < 0.2) throw new Error("refused");
++      return apiRand() < 0.5 ? {} : { picture_ids: [1, 2, 3] };
++    },
++    removeStackMembers: async (...args) => {
++      note("removeStackMembers", args);
++      if (apiRand() < 0.2) throw new Error("refused");
++      return {};
++    },
++  };
++
++  const deps = {
++    allGridImages: ref(grid),
++    lastFetchedGridImages: ref(fetched),
++    loadedRanges: ref([[0, Math.floor(grid.length / 2)]]),
++    visibleStart: ref(0),
++    visibleEnd: ref(Math.floor(grid.length * 0.8)),
++    renderBuffer: ref(2),
++    divisibleViewWindow: ref(4),
++    stackReorderDrag: ref(null),
++    stackReorderHoverId: ref(null),
++    stackReorderHoverSide: ref(null),
++    setStackReorderHoverId: vi.fn(),
++    setStackReorderHoverSide: vi.fn(),
++    selectedImageIds: ref([]),
++    preserveScrollOnNextFetch: ref(false),
++    loadFoldsStacks: ref(rand() < 0.5),
++  };
++  let pendingRanges = [[2, 6]];
++  const callbacks = {
++    invalidateVisibleThumbnailRanges: () => note("invalidateVisible", []),
++    updateVisibleThumbnails: () => note("updateVisible", []),
++    debouncedFetchAllGridImages: (...a) => note("refetch", a),
++    fetchThumbnailsForRangeNow: (...a) => note("fetchNow", a),
++    maybeRefreshThumbnailsForRange: (...a) => note("maybeRefresh", a),
++    markVisibleFetchSuppressedForExpand: (...a) => note("suppress", a),
++    clearSelection: () => {
++      deps.selectedImageIds.value = [];
++    },
++    getPendingRanges: () => pendingRanges,
++    setPendingRanges: (r) => {
++      pendingRanges = r;
++    },
++    keepViewAnchored: async (change) => change(),
++  };
++  const stack = useModule(deps, {}, (...a) => note("emit", a), callbacks);
++
++  const carrying = (ids) => ({
++    dataTransfer: {
++      types: ["application/json"],
++      files: [],
++      effectAllowed: "move",
++      getData: () => JSON.stringify({ type: "image-ids", imageIds: ids }),
++    },
++    preventDefault: () => {},
++    stopPropagation: () => {},
++  });
++  const cards = () => deps.allGridImages.value;
++  const pick = () => cards()[Math.floor(rand() * cards().length)];
++  const someIds = () =>
++    cards()
++      .filter((c) => c?.id != null && rand() < 0.3)
++      .map((c) => c.id);
++
++  const actions = {
++    toggle: () => stack.toggleStackExpand(pick()),
++    toggle2: () => stack.toggleStackExpand(pick()),
++    expandAll: () => stack.expandAllStacks(),
++    collapseAll: () => stack.collapseAllStacks(),
++    refresh: () => stack.refreshExpandedStacksAfterFetch(),
++    inView: () => stack.loadExpandedStacksInView(),
++    rebuild: () => stack.rebuildGridImagesFromLastFetch(),
++    stats: () => stack.emitStackStats(),
++    move: () => {
++      const where = ["cover", "earlier", "later"][Math.floor(rand() * 3)];
++      return stack.moveStackMember(pick()?.id ?? -1, where);
++    },
++    drop: () => {
++      const from = pick();
++      deps.stackReorderHoverSide.value = rand() < 0.5 ? "right" : "left";
++      return stack.handleStackReorderDrop(pick(), carrying([from?.id ?? 0]));
++    },
++    dragOver: () => {
++      stack.handleStackReorderDragOver(pick(), carrying([pick()?.id ?? 0]));
++      return stack.stackAddHoverId.value;
++    },
++    select: () => {
++      deps.selectedImageIds.value = someIds();
++    },
++    create: () => stack.createStackFromSelection(),
++    groups: () => stack.createStacksFromSelectedGroups(),
++    takeOut: () => stack.removeSelectedFromStack(),
++    dissolve: () => stack.dissolveSelectedStacks(),
++    // What the rest of the grid does to its rows between two stack actions.
++    writeInPlace: () => {
++      const card = pick();
++      if (card?.id != null) {
++        card.score = Math.floor(rand() * 6);
++        card.set_ids = [1];
++      }
++    },
++    replaceByIndex: () => {
++      const i = Math.floor(rand() * cards().length);
++      const card = cards()[i];
++      cards()[i] = {
++        ...card,
++        stack_position: Math.floor(rand() * 4),
++        thumbnail: "/new",
++        faces: [{ id: "new" }],
++      };
++    },
++    replaceFetched: () => {
++      deps.lastFetchedGridImages.value =
++        deps.lastFetchedGridImages.value.map((r) =>
++          rand() < 0.2 ? { ...r, score: 5 } : r,
++        );
++    },
++  };
++  const names = Object.keys(actions);
++
++  const look = () => ({
++    grid: plain(deps.allGridImages.value),
++    fetched: plain(deps.lastFetchedGridImages.value),
++    loaded: plain(deps.loadedRanges.value),
++    pending: plain(pendingRanges),
++    open: plain(stack.expandedStackIds.value),
++    members: plain(stack.expandedStackMembers.value),
++    selection: plain(deps.selectedImageIds.value),
++    window: [deps.visibleStart.value, deps.visibleEnd.value],
++    selectedStack: stack.selectedStackId.value,
++    selectedStacks: plain(stack.selectedMultipleStackIds.value),
++    order: plain(stack.stackVisualOrderMap.value),
++    places: deps.allGridImages.value.map((c) =>
++      plain(stack.getOpenStackPlace(c)),
++    ),
++  });
++
++  const log = [["start", look()]];
++  for (let step = 0; step < 14; step += 1) {
++    const name = names[Math.floor(rand() * names.length)];
++    let outcome;
++    try {
++      outcome = plain((await actions[name]()) ?? null);
++    } catch (e) {
++      outcome = `threw ${e?.message}`;
++    }
++    await settle();
++    log.push([name, outcome, look()]);
++  }
++  log.push(["calls", calls]);
++  return log;
++}
++
++describe("develop and branch leave the same grid", () => {
++  beforeEach(() => {
++    vi.spyOn(console, "error").mockImplementation(() => {});
++    vi.spyOn(console, "warn").mockImplementation(() => {});
++  });
++
++  it("over 1500 random scripts", async () => {
++    let differing = 0;
++    let first = null;
++    const used = {};
++    let threw = 0;
++    let opened = 0;
++    for (let seed = 1; seed <= 1500; seed += 1) {
++      const dev = await runScript(developModule, seed);
++      const mine = await runScript(branchModule, seed);
++      for (const entry of mine) {
++        used[entry[0]] = (used[entry[0]] ?? 0) + 1;
++        if (typeof entry[1] === "string" && entry[1].startsWith("threw")) {
++          threw += 1;
++        }
++        if (entry[2]?.places?.some(Boolean)) opened += 1;
++      }
++      if (JSON.stringify(dev) !== JSON.stringify(mine)) {
++        differing += 1;
++        if (!first) {
++          const at = dev.findIndex(
++            (d, i) => JSON.stringify(d) !== JSON.stringify(mine[i]),
++          );
++          first = { seed, at, action: dev[at]?.[0], dev: dev[at], mine: mine[at] };
++        }
++      }
++    }
++    process.stdout.write(
++      `Tests rv-diff: differing=${differing} threw=${threw} looks with an open stack=${opened} used=${JSON.stringify(used)}\n`,
++    );
++    if (first) {
++      process.stdout.write(
++        `Tests rv-diff first: ${JSON.stringify(first).slice(0, 3000)}\n`,
++      );
++    }
++    expect(differing).toBe(0);
++  }, 600000);
++});

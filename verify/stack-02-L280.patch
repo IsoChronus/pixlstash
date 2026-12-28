@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -277,7 +277,7 @@
+ 
+   function getLocalStackMembers(stackId, rows = lastFetchedGridImages.value) {
+     if (!stackId) return [];
+-    const source = rawRows(rows);
++    const source = Array.isArray(rows) ? rows : [];
+     if (!source.length) return [];
+     // An open stack is laid out in its own order, cover first, under any sort:
+     // the sort places the stack, the stack orders its members. That is the

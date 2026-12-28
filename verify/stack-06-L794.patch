@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -791,7 +791,7 @@
+ 
+     const toLoad = [];
+     for (const stackId of expanded) {
+-      const headerIndex = rawRows(allGridImages.value).findIndex(
++      const headerIndex = allGridImages.value.findIndex(
+         (item) => getPictureStackId(item) === stackId,
+       );
+       if (headerIndex === -1) {

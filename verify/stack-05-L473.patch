@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -470,7 +470,7 @@
+ 
+   function removeExpandedStackMembers(stackId) {
+     if (!stackId) return;
+-    const items = rawRows(allGridImages.value);
++    const items = allGridImages.value.slice();
+     if (!items.length) return;
+     const headerIndex = items.findIndex(
+       (item) => getPictureStackId(item) === stackId,

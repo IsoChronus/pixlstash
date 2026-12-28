@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1481,7 +1481,7 @@
+     let restacked = false;
+     try {
+       await keepViewAnchored(() => {
+-        lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).map(
++        lastFetchedGridImages.value = (lastFetchedGridImages.value || []).map(
+           (img) => {
+             const place = placeById.get(getPictureId(img?.id));
+             if (!place) return img;

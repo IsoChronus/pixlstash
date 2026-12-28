@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1401,7 +1401,7 @@
+    * @returns {boolean} whether anything moved.
+    */
+   function moveStackMember(pictureId, where) {
+-    const img = rawRows(allGridImages.value).find(
++    const img = allGridImages.value.find(
+       (item) => item?.id != null && String(item.id) === String(pictureId),
+     );
+     const place = getOpenStackPlace(img);

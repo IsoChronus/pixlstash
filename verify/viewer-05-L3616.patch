@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -3613,7 +3613,7 @@
+       if (!open.value || image.value?.id == null) return false;
+       const key = String(image.value.id);
+       if (allImageById.value.has(key)) return true;
+-      return rawRows(allImages.value).some(
++      return (Array.isArray(allImages.value) ? allImages.value : []).some(
+         (item) => item?.id != null && String(item.id) === key,
+       );
+     },

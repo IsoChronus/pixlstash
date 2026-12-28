@@ -1,0 +1,15 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -7921,8 +7921,10 @@
+     // The fetched row too, as a rating or heart given here does: expanding or
+     // collapsing stacks rebuilds the cards from it, and would put the value
+     // from before an undo back on the card.
+-    const rows = rawRows(lastFetchedGridImages.value);
+-    const rowIdx = rows.findIndex((img) => getPictureId(img?.id) === dId);
++    const rows = lastFetchedGridImages.value;
++    const rowIdx = Array.isArray(rows)
++      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
++      : -1;
+     if (rowIdx !== -1) {
+       const row = rows[rowIdx];
+       const nextRow = { ...row };

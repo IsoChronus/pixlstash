@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -865,7 +865,7 @@
+     if (!pending.length) return;
+     for (const stackId of pending) {
+       if (!expandedStackIds.value.has(stackId)) continue;
+-      const headerIndex = rawRows(allGridImages.value).findIndex(
++      const headerIndex = allGridImages.value.findIndex(
+         (item) => getPictureStackId(item) === stackId,
+       );
+       if (headerIndex === -1) continue;

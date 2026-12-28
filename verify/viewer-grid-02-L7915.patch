@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -7912,7 +7912,7 @@
+         }
+       }
+     }
+-    const nextImages = rawRows(allGridImages.value);
++    const nextImages = allGridImages.value.slice();
+     nextImages[idx] = {
+       ...merged,
+       idx: current.idx ?? idx,

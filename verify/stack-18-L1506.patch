@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1503,7 +1503,7 @@
+     }
+     const streaming =
+       imagesLoading.value ||
+-      rawRows(allGridImages.value).some((img) => img?.id == null);
++      (allGridImages.value || []).some((img) => img?.id == null);
+     const sort = String(sortStore.selectedSort || "").toUpperCase();
+     return (
+       folded === placeById.size &&

@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -375,7 +375,7 @@
+ 
+   function insertExpandedStackMembers(stackId, fallbackCount) {
+     if (!stackId) return 0;
+-    const items = rawRows(allGridImages.value);
++    const items = allGridImages.value.slice();
+     if (!items.length) return 0;
+     const headerIndex = items.findIndex(
+       (item) => getPictureStackId(item) === stackId,

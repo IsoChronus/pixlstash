@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -2358,7 +2358,7 @@
+ }
+ 
+ function captureFrozenAllImages() {
+-  frozenAllImages.value = rawRows(liveImages());
++  frozenAllImages.value = liveImages().slice();
+ }
+ 
+ const allImageById = computed(() => {

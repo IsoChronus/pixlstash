@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1318,7 +1318,7 @@
+     const targetId = String(img.id);
+     if (sourceId === targetId) return;
+ 
+-    const stackItems = rawRows(allGridImages.value).filter(
++    const stackItems = allGridImages.value.filter(
+       (item) => getPictureStackId(item) === stackId && item?.id != null,
+     );
+     const currentIds = stackItems.map((item) => String(item.id));

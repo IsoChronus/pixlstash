@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1049,7 +1049,7 @@
+ 
+   function buildStackReorderDragState(sourceId) {
+     if (!sourceId) return null;
+-    const source = rawRows(allGridImages.value).find(
++    const source = allGridImages.value.find(
+       (item) => item?.id != null && String(item.id) === String(sourceId),
+     );
+     if (!source) return null;
