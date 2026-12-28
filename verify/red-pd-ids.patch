@@ -1,0 +1,10 @@
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -1334,7 +1334,6 @@
+                 EventType.CHANGED_CHARACTERS,
+                 {
+                     "origin_client_id": origin_client_id,
+-                    "picture_ids": freed_picture_ids,
+                 },
+             )
+             return {"status": "success", "deleted_id": id}
