@@ -1,0 +1,11 @@
+--- a/pixlstash/services/workflow_library_service.py
++++ b/pixlstash/services/workflow_library_service.py
+@@ -363,7 +363,7 @@
+         return and_(filed.is_not(None), Picture.deleted.is_(False))
+     # Not `is_(False)`: the planner would take the index of `deleted`, which
+     # every kept picture is in, before the key's own.
+-    return and_(workflow_keys_predicate(keys), Picture.deleted.is_not(True))
++    return and_(workflow_keys_predicate(keys), Picture.deleted.is_(False))
+ 
+ 
+ def variant_cover_candidates(

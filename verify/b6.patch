@@ -1,0 +1,29 @@
+--- a/pixlstash/routes/workflows.py
++++ b/pixlstash/routes/workflows.py
+@@ -9955,7 +9955,7 @@
+                     _hub(),
+                     server.vault,
+                     manual_models=_manual_models,
+-                    pictures_of=(),
++                    pictures_of=None,
+                 ).figures
+             )
+         )
+@@ -13931,7 +13931,7 @@
+         # The source's name as the grid shows it now, generated or typed.
+         shown = _display_names(
+             read_grid(
+-                hub, server.vault, manual_models=_manual_models, pictures_of=()
++                hub, server.vault, manual_models=_manual_models, pictures_of=None
+             ).figures
+         ).get(workflow.workflow_id)
+         try:
+@@ -15747,7 +15747,7 @@
+         if replaced is not None or payload.as_new:
+             shown = _display_names(
+                 read_grid(
+-                    hub, server.vault, manual_models=_manual_models, pictures_of=()
++                    hub, server.vault, manual_models=_manual_models, pictures_of=None
+                 ).figures
+             ).get(workflow_id)
+             name, landed = _store_copy(

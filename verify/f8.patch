@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/WorkflowsView.vue
++++ b/frontend/src/components/views/WorkflowsView.vue
+@@ -1144,7 +1144,6 @@
+   { immediate: true },
+ );
+ 
+-store.followCards();
+ 
+ onMounted(async () => {
+   store.fetchCards();

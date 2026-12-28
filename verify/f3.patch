@@ -1,0 +1,10 @@
+--- a/frontend/src/stores/useWorkflowsStore.js
++++ b/frontend/src/stores/useWorkflowsStore.js
+@@ -592,7 +592,6 @@
+       },
+       { immediate: true },
+     );
+-    onScopeDispose(() => followers.delete(me));
+   }
+ 
+   /**

@@ -1,0 +1,10 @@
+--- a/pixlstash/routes/workflows.py
++++ b/pixlstash/routes/workflows.py
+@@ -5289,7 +5289,6 @@
+             hub,
+             server.vault,
+             manual_models=_manual_models,
+-            pictures_of=(workflow_id,),
+         )
+         figure = grid.figure(workflow_id)
+         if figure is None:

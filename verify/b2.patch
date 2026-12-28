@@ -1,0 +1,10 @@
+--- a/pixlstash/services/workflow_card_service.py
++++ b/pixlstash/services/workflow_card_service.py
+@@ -598,7 +598,6 @@
+             if workflow.workflow_id in pictures_of
+             for key in (
+                 *_variants_of(workflow, by_key.get(workflow.base_card or "")),
+-                *picture_keys(workflow, run_filed),
+             )
+         ]
+     activity, candidates, saved_recipes, model_values = read_card_grid(

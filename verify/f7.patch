@@ -1,0 +1,10 @@
+--- a/frontend/src/composables/useWorkflowNames.js
++++ b/frontend/src/composables/useWorkflowNames.js
+@@ -44,7 +44,6 @@
+         includeHidden: true,
+         includeOneOffs: true,
+       });
+-      if (mine !== session) return;
+       // Only the names asked for: another workflow can be renamed before
+       // anything asks for it.
+       const listed = new Map(cards.map(({ id, name }) => [id, name]));

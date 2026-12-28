@@ -1,0 +1,10 @@
+--- a/frontend/src/stores/useWorkflowsStore.js
++++ b/frontend/src/stores/useWorkflowsStore.js
+@@ -969,7 +969,6 @@
+     oneOffs.value = 0;
+     hidden.value = 0;
+     loaded.value = false;
+-    stale.value = false;
+     // Cleared here too: the in-flight fetch's `finally` belongs to the old
+     // epoch and will not clear it, and `fetchCards` refuses to start while it
+     // is set — which would leave the new session looking at an empty grid.

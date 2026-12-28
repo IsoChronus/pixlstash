@@ -1,0 +1,10 @@
+--- a/frontend/src/stores/useWorkflowsStore.js
++++ b/frontend/src/stores/useWorkflowsStore.js
+@@ -544,7 +544,6 @@
+       oneOffs.value = body.one_offs;
+       hidden.value = body.hidden;
+       loaded.value = true;
+-      stale.value = false;
+     } catch (err) {
+       console.warn("[workflows] could not read the cards", err);
+       if (mine !== epoch) return;
