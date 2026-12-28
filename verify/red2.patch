@@ -1,0 +1,14 @@
+diff --git a/pixlstash/tasks/reference_folder_scan_task.py b/pixlstash/tasks/reference_folder_scan_task.py
+index b575920e3..36b475d58 100644
+--- a/pixlstash/tasks/reference_folder_scan_task.py
++++ b/pixlstash/tasks/reference_folder_scan_task.py
+@@ -1684,9 +1684,6 @@ class ReferenceFolderScanTask(BaseTask):
+                 if any(path_is_within(path, root) for root in unscanned_roots):
+                     unread.add(path)
+                 continue
+-            if picture.deleted:
+-                unread.add(path)
+-                continue
+             try:
+                 size_bytes = os.path.getsize(path)
+                 pixel_sha = ImageUtils.calculate_hash_from_file_path(path)
