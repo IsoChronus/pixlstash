@@ -34,6 +34,7 @@ from tests.utils import (
     bearer_client,
     mint_read_token,
     seeded_freckle_maps,
+    send_beside_a_held_writer,
     synthetic_face_landmarks,
     synthetic_face_picture,
 )
@@ -1245,6 +1246,28 @@ def test_a_result_has_its_originals_people_as_soon_as_it_is_made(env, renders):
     got = env.server.vault.db.run_task(faces, second)
     assert got == env.server.vault.db.run_task(faces, env.picture)
     assert {env.Alder, env.Birch} <= {c for _, c, _ in got}
+
+
+def test_a_run_waits_for_the_writer_without_stopping_the_server(env, renders):
+    [r], answered, on_loop = send_beside_a_held_writer(
+        env.server,
+        env.client,
+        "record_renders.<locals>.write",
+        (
+            "POST",
+            f"{API_PREFIX}/pictures/plugins/skin_detail",
+            {
+                "json": {
+                    "picture_ids": [env.picture],
+                    "parameters": {"people": json.dumps(renders.hidden)},
+                }
+            },
+        ),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["output_picture_ids"] == renders.second_run["created_picture_ids"]
+    assert answered, "the record of a run held the event loop until the writer was free"
+    assert on_loop == []
 
 
 def test_a_result_names_its_original_and_the_original_names_none(env, renders):

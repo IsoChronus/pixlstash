@@ -26,6 +26,7 @@ from sqlalchemy import (
     update,
 )
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 from sqlmodel import select, Session
 from typing import Literal, Optional
 
@@ -530,7 +531,8 @@ def register_routes(router, server):
         # the pictures are in fact already in the vault. Ids go stale for real:
         # a ComfyUI graph stores the project as "<name> #<id>", so a replayed
         # workflow carries whatever id was current when it was authored.
-        _validate_association_targets(None, None, project_id)
+        # On a worker thread, because it waits for the writer.
+        await run_in_threadpool(_validate_association_targets, None, None, project_id)
 
         dest_folder = server.vault.image_root
         logger.debug("Importing pictures to folder: " + str(dest_folder))
@@ -677,7 +679,7 @@ def register_routes(router, server):
         # Caption files are read only while the library's tags switch is on
         # (Settings, Libraries, Caption files): a ComfyUI save node writes its
         # prompt to a ``.txt`` beside the picture, and that is not a caption.
-        caption_plan = caption_read_plan(server.vault.db)
+        caption_plan = await run_in_threadpool(caption_read_plan, server.vault.db)
         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
         if sidecar_text_by_key and not caption_plan.reads_tags:
             logger.info(

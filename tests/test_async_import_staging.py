@@ -45,7 +45,11 @@ from pixlstash.utils import atomic_write
 from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import upload_pictures_and_wait, wait_for_import_task
+from tests.utils import (
+    send_beside_a_held_writer,
+    upload_pictures_and_wait,
+    wait_for_import_task,
+)
 
 API = "/api/v1"
 
@@ -1310,6 +1314,24 @@ def _one_shot_prompt_import(client, stem):
         ],
     )
     assert r.status_code == 200, r.text
+    assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
+
+
+def test_an_upload_waits_for_the_writer_without_stopping_the_server(owner_server):
+    srv, client = owner_server
+    [r], answered, on_loop = send_beside_a_held_writer(
+        srv,
+        client,
+        "_check",
+        (
+            "POST",
+            f"{API}/pictures/import",
+            {"files": [("file", ("wait.png", _png_bytes((9, 8, 7)), "image/png"))]},
+        ),
+    )
+    assert r.status_code == 200, r.text
+    assert answered, "an upload held the event loop until the writer was free"
+    assert on_loop == []
     assert wait_for_import_task(client, r.json()["task_id"])["status"] == "completed"
 
 
