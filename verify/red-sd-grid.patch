@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_listing.py
++++ b/pixlstash/routes/pictures/_listing.py
+@@ -959,7 +959,7 @@
+     set_filter_ids = collect_set_filter_ids(
+         set_id_value=set_id_raw,
+         set_ids_values=set_ids_raw if isinstance(set_ids_raw, list) else None,
+-        base_set_id_value=base_set_id_raw,
++        base_set_id_value=None,
+     )
+ 
+     # Token scope enforcement: if a picture_set token is active, restrict to that set.
