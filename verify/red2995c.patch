@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 2ef63ead4..7fce4947d 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1794,7 +1794,7 @@ def _warn_unreadable(folder: str, message: str, exc: OSError) -> None:
+     """Log *message*, unless *folder* gave this error in the last five minutes."""
+     now = time.monotonic()
+     last = _unreadable_folders.get((folder, exc.errno))
+-    _unreadable_folders[folder, exc.errno] = now
++    _unreadable_folders.setdefault((folder, exc.errno), now)
+     if last is None or now - last > _SAME_OUTAGE_SECONDS:
+         logger.warning(message, exc)
+ 
