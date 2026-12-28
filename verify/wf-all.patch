@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/missing_watch_folder_import_finder.py
++++ b/pixlstash/tasks/missing_watch_folder_import_finder.py
+@@ -137,7 +137,7 @@
+         if is_library:
+             return resolved, ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL
+         return resolved, added_folder_overlaps_folder_detail(root)
+-    if entry.delete_after_import and others_reference_folders is not None:
++    if others_reference_folders is not None:
+         theirs = others_reference_folders()
+         if theirs is None:
+             return resolved, ROOTS_UNAVAILABLE_DETAIL
