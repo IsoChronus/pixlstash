@@ -1299,6 +1299,9 @@ watch(
   { immediate: true },
 );
 
+// An offer takes its name, and the moment to ask again, from the grid's cards.
+workflows.followCards(() => candidates.value.length > 0);
+
 /** The offer of the run *run* is, or null: the server's set, the band's words. */
 function offerOf(run) {
   const state = run.offer ? confirmed.value[run.workflow_id] : null;

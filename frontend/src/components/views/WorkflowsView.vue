@@ -1144,6 +1144,8 @@ watch(
   { immediate: true },
 );
 
+store.followCards();
+
 onMounted(async () => {
   store.fetchCards();
   favourites.ensureLoaded();
@@ -1215,6 +1217,9 @@ function linkVerdict(matches) {
     linkFiltered.value = false;
     return card;
   }
+  // The cards are known to be out of date and are being read again: the fresh
+  // answer decides, and brings the watchers back here.
+  if (store.stale) return null;
   if (store.cards.some(matches)) {
     announcement.value =
       "That workflow is in this grid, but a filter is hiding it.";

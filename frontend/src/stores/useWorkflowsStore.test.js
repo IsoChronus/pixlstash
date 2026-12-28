@@ -6,6 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { effectScope, nextTick, ref } from "vue";
 
 const listWorkflowCards = vi.fn();
 const deleteWorkflow = vi.fn();
@@ -19,6 +20,13 @@ vi.mock("../api/workflows", () => ({
 import { useWorkflowsStore } from "./useWorkflowsStore";
 import { useOperationStore } from "./useOperationStore";
 import { useFavouritesStore } from "./useFavouritesStore";
+
+/** A component that shows the cards, from mount until `stop()`. */
+function follower(store, needed) {
+  const scope = effectScope();
+  scope.run(() => store.followCards(needed));
+  return scope;
+}
 
 // Input order is none of the sorted orders, and the undated card leads:
 // a comparator that reads NaN (`Date.parse(null)`) leaves it where it started,
@@ -268,9 +276,10 @@ describe("refetch", () => {
 // A ghost purge in Settings › Recovery forgets a model name or a picture ghost,
 // which changes what a card names and how many pictures it counts.
 describe("invalidate", () => {
-  it("reads the grid again once it has been read", async () => {
+  it("reads the grid again while a component follows it", async () => {
     const store = useWorkflowsStore();
     await store.fetchCards();
+    follower(store);
     listWorkflowCards.mockClear();
 
     store.invalidate();
@@ -279,10 +288,67 @@ describe("invalidate", () => {
     expect(listWorkflowCards).toHaveBeenCalledTimes(1);
   });
 
+  it("asks for nothing away from the screen, and the next visit reads once", async () => {
+    const store = useWorkflowsStore();
+    await store.fetchCards();
+    follower(store).stop();
+    listWorkflowCards.mockClear();
+
+    // An import or a ComfyUI run: one event after another.
+    store.onWorkflowsChanged({ reason: "pictures", keys: ["workhorse"] });
+    store.onWorkflowsChanged({ reason: "pictures", keys: ["workhorse"] });
+    await nextTick();
+    expect(listWorkflowCards).not.toHaveBeenCalled();
+    // Still there to draw at once, and known to be out of date.
+    expect(store.cards).toHaveLength(4);
+    expect(store.stale).toBe(true);
+
+    listWorkflowCards.mockResolvedValue({ cards: [CARDS[0]], one_offs: 3, hidden: 1 });
+    follower(store);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(listWorkflowCards).toHaveBeenCalledTimes(1);
+    expect(store.cards).toHaveLength(1);
+    expect(store.stale).toBe(false);
+  });
+
+  it("reads for a component only while it needs the cards", async () => {
+    const store = useWorkflowsStore();
+    await store.fetchCards();
+    const needed = ref(false);
+    follower(store, () => needed.value);
+    listWorkflowCards.mockClear();
+
+    store.invalidate();
+    expect(listWorkflowCards).not.toHaveBeenCalled();
+    needed.value = true;
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(listWorkflowCards).toHaveBeenCalledTimes(1);
+    needed.value = false;
+    await nextTick();
+    store.invalidate();
+    expect(listWorkflowCards).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops an answer from before the change, and still reads on the next visit", async () => {
+    const store = useWorkflowsStore();
+    await store.fetchCards();
+    let release;
+    listWorkflowCards.mockImplementationOnce(
+      () => new Promise((resolve) => (release = resolve)),
+    );
+    const pending = store.fetchCards();
+    store.invalidate();
+    release({ cards: [{ id: "before-the-change" }], one_offs: 0, hidden: 0 });
+    await pending;
+    expect(store.cards).toHaveLength(4);
+    expect(store.stale).toBe(true);
+  });
+
   it("asks for nothing when the grid has never been read", async () => {
     // Settings is reachable without ever opening Workflows, and a purge made
     // there must not fire a request for a screen nobody is looking at.
     const store = useWorkflowsStore();
+    follower(store);
     expect(store.loaded).toBe(false);
     listWorkflowCards.mockClear();
 
@@ -455,6 +521,7 @@ describe("onWorkflowsChanged", () => {
   it("follows a retired id to its heir and re-reads the grid", async () => {
     const store = useWorkflowsStore();
     await store.fetchCards();
+    follower(store);
     store.selectRange(["workhorse", "the-stack"]);
     listWorkflowCards.mockClear();
 
@@ -486,6 +553,7 @@ describe("a re-read keeps the cards that did not change", () => {
   it("swaps in only the card that changed, and every changed rank", async () => {
     const store = useWorkflowsStore();
     await store.fetchCards();
+    follower(store);
     const before = new Map(store.cards.map((card) => [card.id, card]));
     // A ComfyUI run filed a rated picture on the workhorse: its cover and
     // count moved, and the library mean moved the-stack's rank with it.
@@ -513,6 +581,7 @@ describe("a re-read after the socket missed a regroup", () => {
   it("follows the selection to the heir the grid's successors name", async () => {
     const store = useWorkflowsStore();
     await store.fetchCards();
+    follower(store);
     store.selectRange(["workhorse", "few-but-loved"]);
     // The `renamed` frame went out while the socket was down; the resync
     // re-reads the grid, which carries the retired ids.

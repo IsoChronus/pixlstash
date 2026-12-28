@@ -15,6 +15,7 @@ import { h, nextTick } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
 const getWorkflowChanges = vi.fn();
+const listWorkflowCards = vi.fn();
 const saveWorkflow = vi.fn();
 const saveWorkflowAsNew = vi.fn();
 const dismissFinishedRun = vi.fn();
@@ -24,6 +25,7 @@ const stopRun = vi.fn(async () => ({ stopped: 1 }));
 vi.mock("../../api/workflows", async (original) => ({
   ...(await original()),
   getWorkflowChanges: (...args) => getWorkflowChanges(...args),
+  listWorkflowCards: (...args) => listWorkflowCards(...args),
   saveWorkflow: (...args) => saveWorkflow(...args),
   saveWorkflowAsNew: (...args) => saveWorkflowAsNew(...args),
   dismissFinishedRun: (...args) => dismissFinishedRun(...args),
@@ -1003,6 +1005,31 @@ describe("the offer to save what a run changed", () => {
     getWorkflowChanges.mockResolvedValue(state({ ran: null, ran_save: null }));
     workflows.cards = [{ id: WF, name: "Portrait, soft window light" }];
     await flushPromises();
+    expect(offer(wrapper).exists()).toBe(false);
+  });
+
+  // The grid's cards name an offer and say when to ask about it again, so an
+  // open offer keeps them fresh with the Workflows screen closed.
+  it("reads the grid again after a change elsewhere while there is an offer", async () => {
+    listWorkflowCards.mockResolvedValue({ cards: [], one_offs: 0, hidden: 0 });
+    const workflows = useWorkflowsStore();
+    await workflows.fetchCards();
+    const wrapper = await mountPanel();
+    listWorkflowCards.mockClear();
+    workflows.onWorkflowsChanged({ reason: "pictures" });
+    await flushPromises();
+    expect(listWorkflowCards).not.toHaveBeenCalled();
+
+    // The change of a moment ago is read as soon as an offer needs the cards.
+    ranAndFinished();
+    await flushPromises();
+    expect(offer(wrapper).exists()).toBe(true);
+    expect(listWorkflowCards).toHaveBeenCalledTimes(1);
+
+    getWorkflowChanges.mockResolvedValue(state({ ran: null, ran_save: null }));
+    workflows.onWorkflowsChanged({ reason: "recipes" });
+    await flushPromises();
+    expect(listWorkflowCards).toHaveBeenCalledTimes(2);
     expect(offer(wrapper).exists()).toBe(false);
   });
 

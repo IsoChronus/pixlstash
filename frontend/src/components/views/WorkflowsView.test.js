@@ -305,6 +305,31 @@ afterEach(() => {
   while (mounted.length) mounted.pop().unmount();
 });
 
+describe("workflows_changed and the grid", () => {
+  it("reads while the screen is open, not after it closed, and once on the next visit", async () => {
+    await grid();
+    const store = useWorkflowsStore();
+    listWorkflowCards.mockClear();
+    store.onWorkflowsChanged({ reason: "pictures", keys: ["a"] });
+    await flush();
+    expect(listWorkflowCards).toHaveBeenCalledTimes(1);
+
+    mounted.pop().unmount();
+    store.onWorkflowsChanged({ reason: "pictures", keys: ["a"] });
+    await flush();
+    store.onWorkflowsChanged({ reason: "pictures", keys: ["a"] });
+    await flush();
+    expect(listWorkflowCards).toHaveBeenCalledTimes(1);
+
+    listWorkflowCards.mockImplementation(() =>
+      Promise.resolve({ cards: [card("newcomer")], one_offs: 0, hidden: 0 }),
+    );
+    const second = await grid();
+    expect(listWorkflowCards).toHaveBeenCalledTimes(2);
+    expect(cardKeys(second)).toEqual(["newcomer"]);
+  });
+});
+
 describe("Show all pictures using these workflows (#1797)", () => {
   it("lands on the grid with one Workflow entry per selected card, and a clean view", async () => {
     const wrapper = await grid();
@@ -1024,6 +1049,29 @@ describe("arriving on ?topology=", () => {
 
     expect(second.find(".wfv-note").exists()).toBe(false);
     expect(useWorkflowsStore().selectedKeys).toEqual(["newcomer"]);
+  });
+
+  // A change while the screen was closed is read on this visit, so the cards
+  // it opens with are known to be old: "not in this grid" may be false.
+  it("says nothing about a link while cards known to be old are read again", async () => {
+    await grid();
+    mounted.pop().unmount();
+    useWorkflowsStore().onWorkflowsChanged({ reason: "pictures" });
+    let land;
+    listWorkflowCards.mockImplementation(
+      () => new Promise((resolve) => (land = resolve)),
+    );
+    route.query = { topology: "topology-newcomer" };
+
+    const second = await grid();
+    expect(second.find(".wfv-note").exists()).toBe(false);
+    expect(cardKeys(second)).toHaveLength(6);
+
+    land({ cards: [...CARDS], one_offs: 0, hidden: 0 });
+    await flush();
+    expect(second.find(".wfv-note").text()).toContain(
+      "That workflow is not in this grid.",
+    );
   });
 
   // The sidebar's Workflows entry pushes this same route with no query, so

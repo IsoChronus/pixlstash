@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { defineStore } from "pinia";
 
 import {
@@ -190,6 +190,9 @@ export const useWorkflowsStore = defineStore("workflows", () => {
   const hidden = ref(0);
   const loading = ref(false);
   const loaded = ref(false);
+  // Something changed since the cards were read, and no answer from after it
+  // has landed yet (`invalidate`).
+  const stale = ref(false);
   const error = ref("");
 
   const sortKey = ref("rating");
@@ -541,6 +544,7 @@ export const useWorkflowsStore = defineStore("workflows", () => {
       oneOffs.value = body.one_offs;
       hidden.value = body.hidden;
       loaded.value = true;
+      stale.value = false;
     } catch (err) {
       console.warn("[workflows] could not read the cards", err);
       if (mine !== epoch) return;
@@ -563,12 +567,41 @@ export const useWorkflowsStore = defineStore("workflows", () => {
     return fetchCards();
   }
 
+  // The components on screen that need the cards up to date (`followCards`).
+  const followers = new Set();
+
   /**
-   * Forget what was read and read the grid again, after something OUTSIDE this
-   * view changed what the cards say (a ghost purge in Settings › Recovery).
+   * Keep the cards up to date for the calling component, from its setup until
+   * it unmounts, while `needed()` is true.
    *
-   * **Only re-read when the grid has been read**, so a purge made by somebody
-   * who has never opened Workflows fires no request.
+   * With no follower a change elsewhere sends no request: during an import or
+   * a ComfyUI run one can come every second, and one grid read covers every
+   * workflow. The next follower reads what was missed.
+   */
+  function followCards(needed = () => true) {
+    const me = Symbol("follower");
+    watch(
+      needed,
+      (on) => {
+        if (!on) {
+          followers.delete(me);
+          return;
+        }
+        followers.add(me);
+        if (stale.value) fetchCards();
+      },
+      { immediate: true },
+    );
+    onScopeDispose(() => followers.delete(me));
+  }
+
+  /**
+   * The cards are out of date, after something OUTSIDE this view changed what
+   * they say (a ghost purge in Settings › Recovery, `workflows_changed`): read
+   * the grid again now if a component follows it, else when one next does.
+   *
+   * **Only when the grid has been read**, so a purge made by somebody who has
+   * never opened Workflows fires no request.
    */
   function invalidate() {
     // Only a store that has been read: bumping the epoch under a first read
@@ -576,7 +609,8 @@ export const useWorkflowsStore = defineStore("workflows", () => {
     if (!loaded.value) return;
     epoch += 1;
     loading.value = false;
-    fetchCards();
+    stale.value = true;
+    if (followers.size) fetchCards();
   }
 
   // ── The selection's own verbs (v1.12 F3, #1455) ───────────────────────
@@ -935,6 +969,7 @@ export const useWorkflowsStore = defineStore("workflows", () => {
     oneOffs.value = 0;
     hidden.value = 0;
     loaded.value = false;
+    stale.value = false;
     // Cleared here too: the in-flight fetch's `finally` belongs to the old
     // epoch and will not clear it, and `fetchCards` refuses to start while it
     // is set — which would leave the new session looking at an empty grid.
@@ -980,7 +1015,8 @@ export const useWorkflowsStore = defineStore("workflows", () => {
    * (reason "regrouped": the shelf identified an unknown base model). The
    * selection follows the rename, so the rail's open card does not 404; an id
    * the grid then does not list drops out of `selectedCards` on its own. The
-   * grid is re-read only if it has been read (`invalidate`).
+   * grid is re-read only if it has been read, and only for a component that
+   * shows it (`invalidate`).
    */
   function onWorkflowsChanged({ reason, renamed } = {}) {
     const map = renamed && typeof renamed === "object" ? renamed : {};
@@ -1047,6 +1083,7 @@ export const useWorkflowsStore = defineStore("workflows", () => {
     hidden,
     loading,
     loaded,
+    stale,
     error,
     sortKey,
     sortDirection,
@@ -1075,6 +1112,7 @@ export const useWorkflowsStore = defineStore("workflows", () => {
     verbBusy,
     fetchCards,
     refetch,
+    followCards,
     invalidate,
     hideSelected,
     renameCard,
