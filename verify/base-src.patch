@@ -1,0 +1,101 @@
+diff --git a/pixlstash/db_models/picture.py b/pixlstash/db_models/picture.py
+index 85ae5db99331243fa6244b1cadac3f2391887934..5dced07d90fa83c0e50932accb6efb8182e35c58 100644
+--- a/pixlstash/db_models/picture.py
++++ b/pixlstash/db_models/picture.py
+@@ -8,7 +8,7 @@ from dataclasses import dataclass
+ from datetime import datetime
+ 
+ from enum import Enum, auto, IntEnum
+-from sqlalchemy import Float, Index, Select, String, desc, false, func, or_, text
++from sqlalchemy import Float, Index, Select, String, desc, func, or_, text
+ from sqlalchemy.orm import aliased, load_only, selectinload
+ from sqlalchemy.sql.elements import ColumnElement
+ from sqlalchemy.types import LargeBinary
+@@ -1437,24 +1437,6 @@ class Picture(LibraryScoped, table=True):
+                 query = query.where(
+                     or_(cls.stack_id.is_(None), cls.stack_position == 0)
+                 )
+-                # SQLite reads a page in order from a partial leader index only
+-                # when the query says `deleted = 0` as the index does; the
+-                # filter's `deleted IS 0` does not count. Only an unfiltered grid
+-                # gains: when a filter leaves out many pictures, filling a page
+-                # walks most of the index and can be slower than sorting.
+-                # A request's other parameters (`fields`, `grid_lite`) also
+-                # arrive in `search`; the loop above filters on columns only.
+-                narrowing = predicate_filter.model_copy(
+-                    update={"include_deleted": True}
+-                ).predicates(stack_scope)
+-                if not (
+-                    include_deleted
+-                    or any(hasattr(cls, name) for name in search)
+-                    or narrowing
+-                    or comfyui_models_filter
+-                    or comfyui_loras_filter
+-                ):
+-                    query = query.where(cls.deleted == false())
+             else:
+                 query = query.where(cls.stack_leader_filter(leader_scope))
+         for clause in cls.comfyui_filter_clauses(
+diff --git a/pixlstash/migrations/versions/0177_add_size_and_text_grid_indexes.py b/pixlstash/migrations/versions/0177_add_size_and_text_grid_indexes.py
+deleted file mode 100644
+index acd08ca038d21632ab87721ee81e3dda505f988e..0000000000000000000000000000000000000000
+--- a/pixlstash/migrations/versions/0177_add_size_and_text_grid_indexes.py
++++ /dev/null
+@@ -1,57 +0,0 @@
+-"""Index the grid's order by image size and by text content.
+-
+-The same shape as the stack leader indexes of 0052, for the two sorts that had
+-none. ``deleted`` leads although every row in the index has the same value:
+-without statistics SQLite prefers ``ix_picture_deleted`` to an index on which
+-the query has no equality term.
+-
+-Revision ID: 0177_add_size_and_text_grid_indexes
+-Revises: 0176_add_character_reference_centre
+-Create Date: 2026-12-28
+-"""
+-
+-from typing import Sequence, Union
+-
+-import sqlalchemy as sa
+-from alembic import op
+-
+-revision: str = "0177_add_size_and_text_grid_indexes"
+-down_revision: Union[str, None] = "0176_add_character_reference_centre"
+-branch_labels: Union[str, Sequence[str], None] = None
+-depends_on: Union[str, Sequence[str], None] = None
+-
+-__all__ = ["revision", "down_revision", "branch_labels", "depends_on"]
+-
+-_LEADERS = sa.text("deleted = 0 AND (stack_id IS NULL OR stack_position = 0)")
+-
+-
+-def upgrade() -> None:
+-    inspector = sa.inspect(op.get_bind())
+-    if not inspector.has_table("picture"):
+-        return
+-    for name, key in (
+-        ("ix_picture_grid_leaders_image_size", sa.text("width * height")),
+-        ("ix_picture_grid_leaders_text_score", "text_score"),
+-    ):
+-        # ``IF NOT EXISTS``, because the inspector does not list an index that
+-        # holds an expression.
+-        op.create_index(
+-            name,
+-            "picture",
+-            ["deleted", key, "id"],
+-            sqlite_where=_LEADERS,
+-            if_not_exists=True,
+-        )
+-    # Only where someone ran ANALYZE by hand. Beside indexes with statistics, one
+-    # without them looks smallest, and the grid's other sorts would take it and
+-    # sort every picture.
+-    if inspector.has_table("sqlite_stat1"):
+-        op.execute("ANALYZE picture")
+-
+-
+-def downgrade() -> None:
+-    for name in (
+-        "ix_picture_grid_leaders_image_size",
+-        "ix_picture_grid_leaders_text_score",
+-    ):
+-        op.drop_index(name, table_name="picture", if_exists=True)
