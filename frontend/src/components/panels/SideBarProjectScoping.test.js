@@ -428,6 +428,33 @@ describe("the project dropdown under the switch (#2159, #2448)", () => {
 
     wrapper.unmount();
   });
+
+  it("reads only the favourites count after a heart, and keeps the newest", async () => {
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    const answers = [];
+    apiGet
+      .mockClear()
+      .mockImplementation(
+        () => new Promise((resolve) => answers.push(resolve)),
+      );
+
+    wrapper.vm.refreshFavouriteCount();
+    wrapper.vm.refreshFavouriteCount();
+    expect(apiGet.mock.calls.map(([url]) => String(url))).toEqual([
+      "/pictures/count?favourite=1",
+      "/pictures/count?favourite=1",
+    ]);
+
+    // The answers arrive the other way round.
+    answers[1]({ data: { count: 8 } });
+    await flushPromises();
+    answers[0]({ data: { count: 7 } });
+    await flushPromises();
+    expect(wrapper.vm.favouriteCount).toBe(8);
+
+    wrapper.unmount();
+  });
 });
 
 describe("the Folders tree (#2448, #2458)", () => {

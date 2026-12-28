@@ -109,6 +109,7 @@ const SideBarStub = {
   template: "<div />",
   methods: {
     refreshSidebar() {},
+    refreshFavouriteCount() {},
     async offerLoosePictures() {},
     openSettingsDialog() {},
     startLocalImport() {},
@@ -233,6 +234,18 @@ describe("the Guide's welcome", () => {
     await flushPromises();
     expect(consentOpen(wrapper)).toBe(false);
     expect(useGuideStore().welcome).not.toBeNull();
+    wrapper.unmount();
+  });
+});
+
+describe("a heart in the grid", () => {
+  it("has the sidebar read its Favourites count", async () => {
+    const read = vi.spyOn(SideBarStub.methods, "refreshFavouriteCount");
+    const wrapper = await mountApp();
+    wrapper
+      .findComponent(ImageGrid)
+      .vm.$emit("pictures-rated", { favourites: true });
+    expect(read).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 });

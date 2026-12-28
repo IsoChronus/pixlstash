@@ -299,6 +299,7 @@ const {
   refreshSidebar,
   refreshSidebarDebounced,
   refreshSidebarPicturesDebounced,
+  refreshSidebarAfterRating,
 } = useSidebarRefresh({ sidebarRef });
 
 const { updateIsMobile, updateMaxColumns, closeSidebarIfMobile } =
@@ -1386,6 +1387,7 @@ defineExpose({
                 :activeCategoryLabel="activeCategoryLabel"
                 @search-all="handleSearchAllPictures"
                 @refresh-sidebar="refreshSidebar"
+                @pictures-rated="refreshSidebarAfterRating"
                 @reset-to-all="handleResetToAll"
                 @update:stack-stats="handleStackStatsUpdate"
                 @clear-multi-selection="

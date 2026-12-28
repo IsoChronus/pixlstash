@@ -1627,6 +1627,7 @@ const userPrefsStore = useUserPrefsStore();
 const emit = defineEmits([
   "update:lightbox-open",
   "refresh-sidebar",
+  "pictures-rated",
   "reset-to-all",
   "search-all",
   "update:stack-stats",

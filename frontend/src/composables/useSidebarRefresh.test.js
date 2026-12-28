@@ -96,4 +96,44 @@ describe("useSidebarRefresh", () => {
     await nextTick();
     expect(remounted.refreshSidebar).not.toHaveBeenCalled();
   });
+
+  describe("after a rating", () => {
+    let sidebar;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      sidebar = { refreshSidebar: vi.fn(), refreshFavouriteCount: vi.fn() };
+      sidebarRef.value = sidebar;
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("refreshes once for a rating and the event it comes back with", () => {
+      api.refreshSidebarAfterRating();
+      vi.advanceTimersByTime(200);
+      api.refreshSidebarPicturesDebounced();
+      vi.advanceTimersByTime(5000);
+
+      expect(sidebar.refreshSidebar).toHaveBeenCalledTimes(1);
+      expect(sidebar.refreshFavouriteCount).not.toHaveBeenCalled();
+    });
+
+    it("refreshes when no event comes back", () => {
+      api.refreshSidebarAfterRating();
+      vi.advanceTimersByTime(5000);
+
+      expect(sidebar.refreshSidebar).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads the Favourites count at once after a heart", () => {
+      api.refreshSidebarAfterRating({ favourites: true });
+      expect(sidebar.refreshFavouriteCount).toHaveBeenCalledTimes(1);
+      expect(sidebar.refreshSidebar).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(5000);
+      expect(sidebar.refreshSidebar).toHaveBeenCalledTimes(1);
+    });
+  });
 });

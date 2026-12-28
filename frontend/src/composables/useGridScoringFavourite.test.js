@@ -35,6 +35,7 @@ function makeHarness() {
     );
   });
   const debouncedFetchAllGridImages = vi.fn();
+  const emit = vi.fn();
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -54,7 +55,7 @@ function makeHarness() {
     guestScoreMap: ref(new Map()),
     guestConsentBannerVisible: ref(false),
     pendingGuestScoreIntent: ref(null),
-    emit: vi.fn(),
+    emit,
     debouncedFetchAllGridImages,
     fetchImageInfo: vi.fn(),
     rebuildGridImagesFromLastFetch: vi.fn(),
@@ -63,7 +64,13 @@ function makeHarness() {
     removeImagesById,
   });
   const hearts = () => allGridImages.value.map((img) => img.favourite);
-  return { scoring, hearts, removeImagesById, debouncedFetchAllGridImages };
+  return {
+    scoring,
+    hearts,
+    emit,
+    removeImagesById,
+    debouncedFetchAllGridImages,
+  };
 }
 
 beforeEach(() => {
@@ -106,6 +113,28 @@ describe("favouriting from the grid", () => {
     useFilterStore().favouriteOnlyFilter = true;
     await h.scoring.setFavourite([3], false);
     expect(h.removeImagesById).toHaveBeenCalledWith(["3"]);
+  });
+});
+
+// A stored rating reaches the sidebar as a rating, which shares one refresh
+// with the event the server sends back; a heart also names its own count.
+describe("what the sidebar hears", () => {
+  it("hears of a heart once it is stored, and not of a refused one", async () => {
+    const h = makeHarness();
+    setPicturesFavourite.mockRejectedValueOnce(new Error("refused"));
+    await h.scoring.setFavourite([2], true);
+    expect(h.emit).not.toHaveBeenCalled();
+
+    await h.scoring.setFavourite([2], true);
+    expect(h.emit.mock.calls).toEqual([
+      ["pictures-rated", { favourites: true }],
+    ]);
+  });
+
+  it("hears once of a whole selection's stars", async () => {
+    const h = makeHarness();
+    await h.scoring.applyScoresForSelection([1, 2, 3], 4);
+    expect(h.emit.mock.calls).toEqual([["pictures-rated"]]);
   });
 });
 

@@ -3997,17 +3997,25 @@ async function readSidebarCounts() {
   // opens. Owner only, as the row is.
   if (!isReadOnly.value) void inboxStore.refreshCount();
   if (isSuperseded()) return;
-  // Favourites in the whole library, as the row means (#2448): the same
-  // `/pictures/count` query the grid's filter makes. Owner only, as the row is.
+  // Owner only, as the row is.
   if (!isReadOnly.value) {
-    try {
-      const data = await getPictureCount("favourite=1");
-      if (isCurrentRequest()) favouriteCount.value = data.count;
-    } catch (e) {
-      console.warn("Error fetching the favourites count:", e);
-    }
+    await refreshFavouriteCount();
   }
   if (isCurrentRequest()) flashCountsNextFetch.value = false;
+}
+
+// Favourites in the whole library, as the row means (#2448): the same
+// `/pictures/count` query the grid's filter makes. A heart reads it beside a
+// running count pass, so only the read begun last writes the number.
+let favouriteCountSeq = 0;
+async function refreshFavouriteCount() {
+  const seq = ++favouriteCountSeq;
+  try {
+    const data = await getPictureCount("favourite=1");
+    if (seq === favouriteCountSeq) favouriteCount.value = data.count;
+  } catch (e) {
+    console.warn("Error fetching the favourites count:", e);
+  }
 }
 
 // One count pass at a time. A pass reads its counts one after another, so a
@@ -5042,6 +5050,7 @@ defineExpose({
   openEntityMenu,
   closeEntityMenu: closeSidebarCtxMenu,
   refreshSidebar,
+  refreshFavouriteCount,
   openSettingsDialog,
   chooseLibraryFolder,
   offerLoosePictures,

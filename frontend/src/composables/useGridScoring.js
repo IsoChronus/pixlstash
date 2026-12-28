@@ -719,7 +719,7 @@ export function useGridScoring({
     }
 
     if (emitRefreshSidebar) {
-      emit("refresh-sidebar");
+      emit("pictures-rated");
     }
   }
 
@@ -863,8 +863,8 @@ export function useGridScoring({
     if (!on && filterStore.favouriteOnlyFilter && removeImagesById) {
       removeImagesById([...keys]);
     }
-    // The sidebar's Favourites row carries a count, as a score's rows do.
-    emit("refresh-sidebar");
+    // The sidebar's Favourites row carries a count.
+    emit("pictures-rated", { favourites: true });
     return true;
   }
 

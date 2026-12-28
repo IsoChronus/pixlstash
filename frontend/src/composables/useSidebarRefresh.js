@@ -97,6 +97,14 @@ export function useSidebarRefresh({ sidebarRef }) {
     }, SIDEBAR_REFRESH_PICTURES_DEBOUNCE_MS);
   }
 
+  // A rating's own websocket event asks for the same refresh, so the two share
+  // one, and ratings in a row share it too. The Favourites count is the number
+  // a heart changes, so it does not wait.
+  function refreshSidebarAfterRating({ favourites = false } = {}) {
+    if (favourites) sidebarRef.value?.refreshFavouriteCount();
+    refreshSidebarPicturesDebounced();
+  }
+
   onUnmounted(() => {
     if (sidebarRefreshDebounceTimeout) {
       clearTimeout(sidebarRefreshDebounceTimeout);
@@ -112,5 +120,6 @@ export function useSidebarRefresh({ sidebarRef }) {
     refreshSidebar,
     refreshSidebarDebounced,
     refreshSidebarPicturesDebounced,
+    refreshSidebarAfterRating,
   };
 }
