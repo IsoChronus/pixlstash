@@ -53,6 +53,11 @@ _VIDEO_FORMATS = {"MP4", "WEBM", "MOV", "AVI", "MKV"}
 
 _ANIMATION_EXTENSIONS = {"GIF": ".gif", "WEBP": ".webp", "PNG": ".png"}
 
+# The stills of a run are decoded, filtered and encoded in groups of about this
+# many pixels, so a long selection takes no more memory than a short one. Four
+# 12 MP photos make a group; a larger picture runs alone.
+_GROUP_PIXELS = 48_000_000
+
 # Standard TIFF/EXIF tag id for the Orientation field.
 _EXIF_ORIENTATION_TAG = 0x0112
 
@@ -63,17 +68,56 @@ _EXIF_GEOMETRY_TAGS = (0x0100, 0x0101)  # ImageWidth, ImageLength (IFD0)
 _EXIF_SUBIFD_GEOMETRY_TAGS = (0xA002, 0xA003)  # PixelXDimension, PixelYDimension
 
 
+def _load_input_image(
+    picture_id: int, source_format: str, source_path: str
+) -> Image.Image:
+    frame = ImageUtils.load_image_or_video(source_path)
+    if frame is None:
+        raise ValueError(f"Could not load image/video data: {picture_id}")
+    try:
+        frame_image = Image.fromarray(frame).convert("RGB")
+    except Exception as exc:
+        raise ValueError(
+            f"Could not convert image/video data to PIL image: {picture_id}"
+        ) from exc
+    if source_format not in _VIDEO_FORMATS:
+        frame_image = _with_source_alpha(frame_image, source_path)
+    return frame_image
+
+
+def _can_be_decoded(source_path: str) -> bool:
+    """Whether ``_load_input_image`` will be able to read this file, as cheaply
+    as its format allows: a JPEG is decoded at an eighth of its size, and a PNG
+    has checksums. Any other file is decoded in full."""
+    try:
+        with Image.open(source_path) as image:
+            if image.format == "PNG":
+                image.verify()
+                return True
+    except Exception as exc:
+        # A PNG with a fault that a decode does not mind, a video, or no picture.
+        logger.debug("Checking %s with a decode: %s", source_path, exc)
+    return ImageUtils.load_image_reduced(source_path, 64) is not None
+
+
 def _load_input_images(
     server,
     picture_ids: list[int],
-) -> list[tuple[Picture, Image.Image, str, str]]:
+) -> list[tuple[Picture, Image.Image | None, str, str]]:
+    """Each picture with its image, format and path, all checked to be readable.
+
+    The image is ``None`` past the first ``_GROUP_PIXELS``: the run decodes it
+    when its turn comes.
+    """
+
     def fetch_pictures(session: Session, ids: list[int]):
         return session.exec(select(Picture).where(Picture.id.in_(ids))).all()
 
     pictures = server.vault.db.run_task(fetch_pictures, picture_ids)
     picture_map = {pic.id: pic for pic in pictures if pic.id is not None}
 
-    loaded: list[tuple[Picture, Image.Image, str, str]] = []
+    loaded: list[tuple[Picture, Image.Image | None, str, str]] = []
+    pixels = 0
     for picture_id in picture_ids:
         pic = picture_map.get(picture_id)
         if pic is None:
@@ -83,18 +127,13 @@ def _load_input_images(
         resolved_path = server.vault.library_picture_path(pic.file_path)
         if not resolved_path or not os.path.isfile(resolved_path):
             raise ValueError(f"Picture file missing: {picture_id}")
-        frame = ImageUtils.load_image_or_video(resolved_path)
-        if frame is None:
-            raise ValueError(f"Could not load image/video data: {picture_id}")
-        try:
-            frame_image = Image.fromarray(frame).convert("RGB")
-        except Exception as exc:
-            raise ValueError(
-                f"Could not convert image/video data to PIL image: {picture_id}"
-            ) from exc
         source_format = str(pic.format or "").strip().upper() or "PNG"
-        if source_format not in _VIDEO_FORMATS:
-            frame_image = _with_source_alpha(frame_image, resolved_path)
+        frame_image = None
+        if pixels < _GROUP_PIXELS:
+            frame_image = _load_input_image(picture_id, source_format, resolved_path)
+            pixels += frame_image.width * frame_image.height
+        elif not _can_be_decoded(resolved_path):
+            raise ValueError(f"Could not load image/video data: {picture_id}")
         loaded.append((pic, frame_image, source_format, resolved_path))
     return loaded
 
@@ -1164,13 +1203,13 @@ def _picture_contexts(server, picture_ids: list[int], images: list[Image.Image])
     return contexts
 
 
-def _kept_size(plugin, loaded, outputs, changed) -> bool:
-    """Whether every changed output is its input's size, as a keeps_faces plugin promises."""
-    wrong = [
-        (loaded[i][0].id, loaded[i][1].size, outputs[i].size)
-        for i in changed
-        if outputs[i].size != loaded[i][1].size
-    ]
+def _kept_size(plugin, sizes) -> bool:
+    """Whether every changed output is its input's size, as a keeps_faces plugin promises.
+
+    Args:
+        sizes: The ``(picture id, input size, output size)`` of each.
+    """
+    wrong = [entry for entry in sizes if entry[1] != entry[2]]
     if wrong:
         logger.warning(
             "Plugin %s keeps faces but changed the size of (picture, in, out) %s: their faces are detected again",
@@ -1190,7 +1229,12 @@ def apply_plugin_to_pictures(
     error_reporter=None,
     stack: bool = True,
 ) -> dict[str, Any]:
-    loaded = _load_input_images(server, picture_ids)
+    selection = _load_input_images(server, picture_ids)
+    # On their own, so that each can be let go as soon as its output is encoded.
+    images = [image for _pic, image, _format, _path in selection]
+    in_groups = any(image is None for image in images)
+    loaded = [(pic, *source) for pic, _image, *source in selection]
+    del selection
 
     progress_events: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
@@ -1253,28 +1297,27 @@ def apply_plugin_to_pictures(
 
         return {"notice_callback": notice_cb}
 
-    outputs: list[Any] = [None] * len(loaded)
+    # loaded index -> the encoded output, or None when nothing changed or the
+    # picture was skipped.
+    entries: dict[int, tuple[bytes, str] | None] = {}
+    # What ``_kept_size`` needs, noted while the decoded pictures are at hand.
+    sizes: list[tuple[int, tuple[int, int], tuple[int, int]]] = []
     # loaded index -> skin-detail layer ids the plugin drew on that picture (a context's ``drawn_layer_ids``).
     drawn_layers: dict[int, set[int]] = {}
-    image_indices: list[int] = []
-    image_inputs: list[Image.Image] = []
 
     # An animated picture is run frame by frame, on its own.
     animated = [
         idx
-        for idx, (_pic, _image, source_format, source_path) in enumerate(loaded)
+        for idx, (_pic, source_format, source_path) in enumerate(loaded)
         if source_format not in _VIDEO_FORMATS and _is_animation(source_path)
     ]
-    # loaded index -> the encoded animation, or None when no frame changed or
-    # the picture was skipped.
-    animated_entries: dict[int, tuple[bytes, str] | None] = {}
     # loaded index -> why this animated picture was left as it was.
     skipped: dict[int, str] = {}
-    pictures_done = 0
 
     def report_pictures(done: int) -> None:
-        """Progress in pictures, for a run with an animation in it: the plugin's
-        own steps would count that one's frames."""
+        """Progress in pictures, for a run with an animation in it or with
+        several groups: the plugin's own steps would count that one's frames,
+        or the pictures of one group."""
         plugin.report_progress(
             progress_cb,
             current=done,
@@ -1282,17 +1325,23 @@ def apply_plugin_to_pictures(
             message=f"Processed picture {done}/{len(loaded)}",
         )
 
+    def decoded(idx: int) -> Image.Image:
+        if images[idx] is None:
+            pic, source_format, source_path = loaded[idx]
+            images[idx] = _load_input_image(pic.id, source_format, source_path)
+        return images[idx]
+
     # One animation's frames at a time, so a selection of long GIFs is never
     # all in memory at once.
     for idx in animated:
-        pic, image, _source_format, source_path = loaded[idx]
+        pic, _source_format, source_path = loaded[idx]
         try:
             if not plugin.supports_animation:
                 raise _AnimationSkipped(
                     f"{plugin.display_name or plugin.name} cannot keep the frames "
                     "of an animated picture"
                 )
-            outputs[idx], animated_entries[idx], layers = _run_on_animation(
+            first_frame, entries[idx], layers = _run_on_animation(
                 server,
                 plugin,
                 _read_animation(source_path, pic.id),
@@ -1302,31 +1351,60 @@ def apply_plugin_to_pictures(
                 params,
                 notice_kwargs(lambda _index, idx=idx: idx),
             )
+            if plugin.keeps_faces and entries[idx] is not None:
+                sizes.append((pic.id, decoded(idx).size, first_frame.size))
             if layers:
                 drawn_layers[idx] = layers
         except _AnimationSkipped as exc:
             message = f"Skipped animated picture {pic.id}: {exc}"
             logger.warning("Plugin '%s': %s", plugin.name, message)
-            outputs[idx], animated_entries[idx] = image, None
+            entries[idx] = None
             skipped[idx] = str(exc)
             plugin.report_error(
                 error_cb, index=idx, message=message, details=exc.details
             )
-        pictures_done += 1
-        report_pictures(pictures_done)
+        images[idx] = None
+        report_pictures(len(entries))
     if skipped and len(skipped) == len(loaded):
         raise ValueError(errors[0]["message"])
 
-    # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.
-    keeps_alpha = plugin.transparency == "rgba"
-    for idx, (_pic, pil_image, source_format, source_path) in enumerate(loaded):
-        if idx in animated_entries:
-            continue
-        if not keeps_alpha:
+    def encode(idx: int, output: Any) -> None:
+        """Keep *output* as the bytes of its file and let its input go."""
+        if output is None:
+            raise ValueError(
+                f"Plugin '{plugin.name}' did not return outputs for all inputs"
+            )
+        pic, source_format, source_path = loaded[idx]
+        pil_image = decoded(idx)
+        images[idx] = None
+        if not plugin.transparency:
             pil_image = _opaque(pil_image)
+        # A filter that found nothing to change hands back its input. Imported,
+        # the re-encoded file would never match the original's bytes and would
+        # become a second, pixel-identical picture; the source is the output.
+        if (
+            isinstance(output, Image.Image)
+            and output.mode == pil_image.mode
+            and output.size == pil_image.size
+            and output.tobytes() == pil_image.tobytes()
+        ):
+            entries[idx] = None
+            return
+        if plugin.keeps_faces:
+            sizes.append((pic.id, pil_image.size, output.size))
+        # The in-memory PIL image came from ``Image.fromarray`` and so has an
+        # empty ``.info``; embedded metadata has to be re-read from the file.
+        entries[idx] = _save_output_images(
+            output, source_format, source_path, taken_at=pic.created_at
+        )
+
+    stills: list[int] = []
+    for idx, (_pic, source_format, source_path) in enumerate(loaded):
+        if idx in entries:
+            continue
         if source_format in _VIDEO_FORMATS and plugin.supports_videos:
             if type(plugin).run_video is not ImagePlugin.run_video:
-                outputs[idx] = plugin.run_video(
+                output = plugin.run_video(
                     source_path,
                     parameters=params,
                     progress_callback=(lambda _step: None) if animated else progress_cb,
@@ -1335,19 +1413,21 @@ def apply_plugin_to_pictures(
                     ),
                     **notice_kwargs(lambda _index, idx=idx: idx),
                 )
+                encode(idx, output)
                 if animated:
-                    pictures_done += 1
-                    report_pictures(pictures_done)
+                    report_pictures(len(entries))
             else:
-                image_indices.append(idx)
-                image_inputs.append(pil_image)
+                stills.append(idx)
         else:
-            image_indices.append(idx)
-            image_inputs.append(pil_image)
+            stills.append(idx)
+
+    # The group of stills being run, and each one's place in the selection.
+    image_indices: list[int] = []
+    image_inputs: list[Image.Image] = []
 
     def still_progress_cb(payload):
-        if animated:
-            report_pictures(pictures_done + payload.get("current", 0))
+        if animated or in_groups:
+            report_pictures(len(entries) + payload.get("current", 0))
         else:
             progress_cb(payload)
 
@@ -1358,7 +1438,7 @@ def apply_plugin_to_pictures(
             payload = {**payload, "index": image_indices[place]}
         error_cb(payload)
 
-    if image_inputs:
+    def run_stills() -> None:
         input_captions = [resolved_captions[i] for i in image_indices]
         # Only a plugin that opts in gets the keyword, so every other plugin's run() is called as before.
         extra = notice_kwargs(
@@ -1390,53 +1470,32 @@ def apply_plugin_to_pictures(
         for out_idx, loaded_idx in enumerate(image_indices):
             output = image_outputs[out_idx]
             if plugin.transparency == "restore":
-                output = _restore_alpha(output, loaded[loaded_idx][1], plugin.name)
-            outputs[loaded_idx] = output
+                output = _restore_alpha(output, images[loaded_idx], plugin.name)
+            encode(loaded_idx, output)
 
-    if any(output is None for output in outputs):
-        raise ValueError(
-            f"Plugin '{plugin.name}' did not return outputs for all inputs"
-        )
-
-    output_entries: list[tuple[bytes, str]] = []
-    changed: list[int] = []
-    for idx, output in enumerate(outputs):
-        pic, pil_image, source_format, source_path = loaded[idx]
-        if idx in animated_entries:
-            if animated_entries[idx] is not None:
-                changed.append(idx)
-                output_entries.append(animated_entries[idx])
-            continue
-        if not plugin.transparency:
+    # Only an "rgba" plugin is handed the alpha; the others get RGB, as before.
+    keeps_alpha = plugin.transparency == "rgba"
+    pixels = 0
+    for idx in stills:
+        pil_image = decoded(idx)
+        if not keeps_alpha:
             pil_image = _opaque(pil_image)
-        # A filter that found nothing to change hands back its input. Imported,
-        # the re-encoded file would never match the original's bytes and would
-        # become a second, pixel-identical picture; the source is the output.
-        if (
-            isinstance(output, Image.Image)
-            and output.mode == pil_image.mode
-            and output.size == pil_image.size
-            and output.tobytes() == pil_image.tobytes()
-        ):
-            continue
-        changed.append(idx)
-        # The in-memory PIL image came from ``Image.fromarray`` and so has an
-        # empty ``.info``; embedded metadata has to be re-read from the file.
-        output_entries.append(
-            _save_output_images(
-                output, source_format, source_path, taken_at=pic.created_at
-            )
-        )
+        image_indices.append(idx)
+        image_inputs.append(pil_image)
+        pixels += pil_image.width * pil_image.height
+        if pixels >= _GROUP_PIXELS or idx == stills[-1]:
+            run_stills()
+            image_indices, image_inputs, pixels = [], [], 0
 
+    changed = [idx for idx in range(len(loaded)) if entries[idx] is not None]
     new_ids, duplicate_ids, imported_ids = (
         import_derived_outputs(
             server,
             [loaded[i][0] for i in changed],
-            output_entries,
+            [entries[i] for i in changed],
             stack=stack,
             keep_skin_detail=True,
-            copy_faces=plugin.keeps_faces
-            and _kept_size(plugin, loaded, outputs, changed),
+            copy_faces=plugin.keeps_faces and _kept_size(plugin, sizes),
         )
         if changed
         else ([], [], [])
