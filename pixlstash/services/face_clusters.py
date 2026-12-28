@@ -62,8 +62,12 @@ STRICTNESS = {"loose": 0.35, "normal": SAME_PERSON, "strict": 0.55}
 # faces is clustered on a sample of this many.
 _MOST_LINKED = 5000
 
-# person_cluster_ids' last answers, keyed on everything they are computed from.
-_PERSON_CLUSTERS: dict[tuple, list[list[int]]] = {}
+# person_clusters' answers, keyed on everything they are computed from, the one
+# used last at the end.
+_PERSON_CLUSTERS: dict[tuple, tuple[list[Cluster], list[int]]] = {}
+# person_cluster_ids' last answers. Kept apart, so that looking at other people
+# in the cluster view cannot push out the groups an open grid is filtered on.
+_PERSON_CLUSTER_IDS: dict[tuple, list[list[int]]] = {}
 _PERSON_CLUSTERS_LOCK = threading.Lock()
 
 # A sheet cuts into six panels sharing one source picture; four of a person's
@@ -593,41 +597,75 @@ def reference_shares(
     return best, shares
 
 
+def _groups_key(faces: list[PersonFace], threshold: float) -> tuple:
+    """Everything the groups of *faces* are computed from."""
+    digest = hashlib.blake2b(digest_size=16)
+    for face in faces:
+        digest.update(face.picture_id.to_bytes(8, "little"))
+        digest.update(face.vector)
+    return threshold, digest.digest()
+
+
+def _kept_clusters(
+    faces: list[PersonFace], key: tuple
+) -> tuple[list[Cluster], list[int]]:
+    """:func:`cluster_faces` of *faces*, or what it answered for *key* before.
+    Shared by every caller: not to be changed."""
+    with _PERSON_CLUSTERS_LOCK:
+        kept = _PERSON_CLUSTERS.pop(key, None)
+        if kept is not None:
+            _PERSON_CLUSTERS[key] = kept
+    if kept is None:
+        kept = cluster_faces([(face.picture_id, face.vector) for face in faces], key[0])
+        for cluster in kept[0]:
+            cluster.centroid.setflags(write=False)
+        # ponytail: keeps the four keys used last; more if five people's groups are
+        # in use at once.
+        with _PERSON_CLUSTERS_LOCK:
+            while key not in _PERSON_CLUSTERS and len(_PERSON_CLUSTERS) >= 4:
+                _PERSON_CLUSTERS.pop(next(iter(_PERSON_CLUSTERS)))
+            _PERSON_CLUSTERS[key] = kept
+    return kept
+
+
+def person_clusters(
+    faces: list[PersonFace], threshold: float = SAME_PERSON
+) -> tuple[list[Cluster], list[int]]:
+    """:func:`cluster_faces` of a person's *faces*, kept for the next caller.
+
+    The lists are the caller's own; a centroid is shared and read-only.
+    """
+    # The view asks again for every centre; the linkage is what costs. Keyed on
+    # the faces, so any change to them clusters afresh.
+    clusters, unclustered = _kept_clusters(faces, _groups_key(faces, threshold))
+    return (
+        [Cluster(list(c.members), c.cohesion, c.centroid) for c in clusters],
+        list(unclustered),
+    )
+
+
 def person_cluster_ids(
     vault, character_id: int, threshold: float = SAME_PERSON
 ) -> list[list[int]] | None:
     """The picture ids of each of the person's clusters, as the cluster view
     numbers them: "Cluster N" is entry ``N - 1``. ``None`` for no person.
-
-    Recomputed on each call, like the view; nothing is stored.
     """
     found = read_person(vault, character_id, model_pack_of(vault))
     if found is None:
         return None
-    faces = found[0]
-    # The grid asks once for its count and again for every stream batch; the
-    # linkage is what costs (about 3 s at 5k faces), the read is not. Keyed on
-    # the faces read, so any change to them clusters afresh.
-    digest = hashlib.blake2b(digest_size=16)
-    for face in faces:
-        digest.update(face.picture_id.to_bytes(8, "little"))
-        digest.update(face.vector.tobytes())
-    key = (character_id, threshold, digest.digest())
+    # The grid asks once for its count and again for every stream batch.
+    key = _groups_key(found[0], threshold)
     with _PERSON_CLUSTERS_LOCK:
-        cached = _PERSON_CLUSTERS.get(key)
-    if cached is not None:
-        return [list(ids) for ids in cached]
-    clusters, _ = cluster_faces(
-        [(face.picture_id, face.vector) for face in faces], threshold
-    )
-    result = [[pid for pid, _ in c.members] for c in clusters]
-    # ponytail: keeps the last four keys, oldest out first; an LRU if several
-    # people's grids are filtered at once.
-    with _PERSON_CLUSTERS_LOCK:
-        while len(_PERSON_CLUSTERS) >= 4:
-            _PERSON_CLUSTERS.pop(next(iter(_PERSON_CLUSTERS)))
-        _PERSON_CLUSTERS[key] = result
-    return [list(ids) for ids in result]
+        ids = _PERSON_CLUSTER_IDS.get(key)
+    if ids is None:
+        ids = [[pid for pid, _ in c.members] for c in _kept_clusters(found[0], key)[0]]
+        # ponytail: keeps the last four keys, oldest out first; an LRU if several
+        # people's grids are filtered at once.
+        with _PERSON_CLUSTERS_LOCK:
+            while len(_PERSON_CLUSTER_IDS) >= 4:
+                _PERSON_CLUSTER_IDS.pop(next(iter(_PERSON_CLUSTER_IDS)))
+            _PERSON_CLUSTER_IDS[key] = ids
+    return [list(group) for group in ids]
 
 
 def _save_in_session(
