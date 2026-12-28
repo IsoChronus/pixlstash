@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -6991,7 +6991,6 @@
+   "Compare takes two pictures, or one to lay over this one";
+ const FILMSTRIP_COMPARE_NOTES = {
+   ...COMPARE_NOTES,
+-  [FILMSTRIP_PICK_REASON]: "Ctrl-click another",
+   [FILMSTRIP_PICK_TWO_REASON]: "Pick two",
+ };
+ 

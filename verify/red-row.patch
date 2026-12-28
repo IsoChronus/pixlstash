@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -347,7 +347,6 @@
+               aria-keyshortcuts="F"
+               @click.stop="
+                 close({ focusTrigger: false });
+-                lightboxCanvasRef?.focus();
+                 toggleFullscreen();
+               "
+             >

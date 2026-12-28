@@ -1,0 +1,12 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -331,9 +331,6 @@
+                    short name leaves room for it on a phone. -->
+               <template v-if="filmstripCompareReason">
+                 <span class="ctx-label-text">Compare</span>
+-                <span class="ctx-meta">{{
+-                  FILMSTRIP_COMPARE_NOTES[filmstripCompareReason]
+-                }}</span>
+               </template>
+               <span v-else class="ctx-label-text"
+                 >Compare the two pictures picked</span
