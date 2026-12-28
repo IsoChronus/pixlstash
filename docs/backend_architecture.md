@@ -1181,6 +1181,24 @@ TagPrediction: id, picture_id, tag, confidence, model_version,
 PictureLikeness: picture_id_a, picture_id_b (a < b), likeness, metric
 ```
 
+**All Pictures reads its pages in order from the stack leader indexes.** The sorts
+by date, import date, score, smart score, image size and text content each have an
+`ix_picture_grid_leaders_*` on `(deleted, <sort key>, id)`, over the pictures the
+grid shows: kept, and unstacked or first in their stack. Stack date and random
+have none and sort every picture for each page.
+
+- **The query must say `deleted = 0`, as the index does.** `deleted IS 0` does not
+  count. `Picture.find` adds it when nothing narrows the grid. A filter that leaves
+  few pictures would walk most of the index to fill a page, so a filtered page
+  sorts what is left.
+- **The indexes are in the migrations (0052, 0177), not on the model.** Reflection
+  cannot read the one on `width * height`: on the model it logs a warning about it
+  many times for every new library. For the same reason a batch rebuild of
+  `picture` drops it, so create it again after one.
+- **A migration that adds an index here runs `ANALYZE picture` when the library has
+  `sqlite_stat1`.** Beside indexes with statistics, SQLite takes one without for the
+  smallest. The other sorts would then use it and sort every picture.
+
 ### Grouping & scoping
 
 ```text
@@ -2890,6 +2908,8 @@ Selected milestones:
 | 0100 | `pending_score_invalidation`: the durable record that scores are owed a recompute, so an invalidation raised against a dormant library is not lost across the hub/vault boundary |
 
 | 0101 | `library_settings.settings_fingerprint`, the keyed fingerprint that lets a dormant library detect it has fallen behind owner settings and catch up on activation |
+
+| 0177 | `ix_picture_grid_leaders_image_size` and `ix_picture_grid_leaders_text_score`: the grid's order by image size and by text content (§6). Index only, no `NULL` reset. Runs `ANALYZE picture` where the library already has statistics |
 
 Current head: `0101_add_settings_fingerprint`.
 

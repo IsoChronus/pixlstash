@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
@@ -905,6 +906,43 @@ def test_pictures_endpoint_paginates_correctly():
         server.close()
         tmp.cleanup()
         gc.collect()
+
+
+@pytest.mark.parametrize(
+    "sort, order, index",
+    [
+        ("IMAGE_SIZE", "picture.width *", "ix_picture_grid_leaders_image_size"),
+        ("TEXT_CONTENT", "picture.text_score", "ix_picture_grid_leaders_text_score"),
+    ],
+)
+def test_the_apps_grid_request_by_size_or_text_reads_its_index(
+    shared_server, sort, order, index
+):
+    """The app sends ``fields`` and ``grid_lite`` with every page. They are not
+    filters, so its page of the whole library is read in order."""
+    client, server = shared_server
+    engine = server.vault.db._engine
+    pages = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        if f"ORDER BY {order}" in " ".join(statement.split()):
+            pages.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        resp = client.get(
+            "/pictures/stream?fields=grid&grid_lite=true&stack_leaders_only=true"
+            f"&sort={sort}&descending=true&offset=0&batch_limit=2"
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+    assert resp.status_code == 200, resp.text
+    assert len(pages) == 1
+    with engine.connect() as connection:
+        plan = connection.exec_driver_sql(
+            f"EXPLAIN QUERY PLAN {pages[0][0]}", pages[0][1]
+        ).fetchall()
+    assert any(index in row[3] for row in plan), plan
 
 
 def _likeness_vector(*values: float) -> bytes:

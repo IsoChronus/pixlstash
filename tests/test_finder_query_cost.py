@@ -46,6 +46,7 @@ from sqlalchemy.orm.exc import DetachedInstanceError
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture, PictureStack
+from pixlstash.db_models.picture import SortMechanism
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
@@ -805,6 +806,149 @@ def test_image_embedding_probe_is_served_by_its_partial_indexes(tmp_path):
         assert any("ix_picture_image_embedding_missing" in line for line in plan), plan
         assert not any("aesthetic_score" in line for line in plan), plan
         assert not any("SCAN picture" in line for line in plan), plan
+
+
+# ── the grid's pages by image size and by text content ──────────────────────
+
+
+# Several sizes with one area, more of them than a page holds, and pictures with
+# no size or no text score: the places where two pages could disagree on order.
+_GRID_SIZES = [
+    (400, 300),
+    (640, 480),
+    (300, 400),
+    (None, 480),
+    (600, 200),
+    (1200, 100),
+    (100, 100),
+    (640, None),
+    (200, 600),
+    (100, 1200),
+    (480, 640),
+    (None, None),
+]
+_GRID_TEXT_SCORES = [0.5, 0.0, 0.5, None, 0.5, -1.0, 0.5, None, 0.25, 0.5, 0.0]
+
+
+def _seed_grid(vault) -> list[Picture]:
+    """Insert 36 pictures, a stack of three and one in the Scrapheap included."""
+    _add_rows(vault, [PictureStack(id=1)])
+    rows = []
+    for index in range(36):
+        width, height = _GRID_SIZES[index % len(_GRID_SIZES)]
+        rows.append(
+            Picture(
+                id=index + 1,
+                file_path=f"p{index}.png",
+                format="png",
+                width=width,
+                height=height,
+                text_score=_GRID_TEXT_SCORES[index % len(_GRID_TEXT_SCORES)],
+                deleted=index == 16,
+                stack_id=1 if index in (4, 5, 6) else None,
+                stack_position={4: 1, 5: 0, 6: 2}.get(index),
+            )
+        )
+    _add_rows(vault, rows)
+
+    def load(session: Session):
+        return session.exec(select(Picture).order_by(Picture.id)).all()
+
+    return vault.db.run_immediate_read_task(load)
+
+
+@pytest.mark.parametrize("descending", [True, False])
+@pytest.mark.parametrize(
+    "key, index, value",
+    [
+        (
+            SortMechanism.Keys.IMAGE_SIZE,
+            "ix_picture_grid_leaders_image_size",
+            lambda p: None if None in (p.width, p.height) else p.width * p.height,
+        ),
+        (
+            SortMechanism.Keys.TEXT_CONTENT,
+            "ix_picture_grid_leaders_text_score",
+            lambda p: p.text_score,
+        ),
+    ],
+)
+def test_grid_pages_by_size_and_by_text_read_their_index_in_order(
+    tmp_path, key, index, value, descending
+):
+    """Every page comes from the sort's own index and none sorts the library.
+
+    The pages put together are all shown pictures in one order: by value, a
+    missing value lowest, and equal values by id.
+    """
+    page_size = 5
+    sort = SortMechanism(key, descending=descending)
+    with Vault(image_root=str(tmp_path)) as vault:
+        shown = [
+            (value(p) is not None, value(p) or 0, p.id)
+            for p in _seed_grid(vault)
+            if not p.deleted and p.stack_position in (None, 0)
+        ]
+        assert len(shown) == 33
+        expected = [row[-1] for row in sorted(shown, reverse=descending)]
+
+        def page(session: Session, offset: int):
+            pictures = Picture.find(
+                session,
+                sort_mech=sort,
+                stack_leaders_only=True,
+                offset=offset,
+                limit=page_size,
+            )
+            return [picture.id for picture in pictures]
+
+        listed = []
+        with _StatementRecorder(vault.db._engine, "order by") as rec:
+            for offset in range(0, len(expected), page_size):
+                listed += vault.db.run_immediate_read_task(page, offset)
+        assert listed == expected
+
+        assert len(rec.statements) == 7
+        for statement, parameters in zip(rec.statements, rec.parameters):
+            plan = _explain(vault, statement, parameters)
+            assert any(index in line for line in plan), plan
+            assert not any("TEMP B-TREE" in line.upper() for line in plan), plan
+
+
+def test_a_narrowed_grid_page_does_not_walk_the_image_size_index(tmp_path):
+    """The index holds only kept pictures, so a view with the Scrapheap in it must
+    not ask for it. With a filter that leaves few pictures, filling one page
+    would read most of the index."""
+    sort = SortMechanism(SortMechanism.Keys.IMAGE_SIZE)
+    with Vault(image_root=str(tmp_path)) as vault:
+        in_scrapheap = [p.id for p in _seed_grid(vault) if p.deleted]
+
+        def page(session: Session, narrowing: dict):
+            pictures = Picture.find(
+                session, sort_mech=sort, stack_leaders_only=True, limit=50, **narrowing
+            )
+            return [picture.id for picture in pictures]
+
+        everything = vault.db.run_immediate_read_task(page, {"include_deleted": True})
+        assert len(everything) == 34 and set(in_scrapheap) < set(everything)
+        only = vault.db.run_immediate_read_task(page, {"only_deleted": True})
+        assert only == in_scrapheap
+
+        walked = []
+        for narrowing in (
+            {"import_source_folder": "/home/me/in"},
+            {"tags_filter": ["rare"]},
+            {"comfyui_models_filter": ["rare.safetensors"]},
+            {"comfyui_loras_filter": ["rare.safetensors"]},
+        ):
+            with _StatementRecorder(
+                vault.db._engine, "order by picture.width * picture.height"
+            ) as rec:
+                vault.db.run_immediate_read_task(page, narrowing)
+            plan = _explain(vault, rec.only, rec.parameters[0])
+            if any("ix_picture_grid_leaders" in line for line in plan):
+                walked.append(narrowing)
+        assert walked == []
 
 
 _TAG_PROBE = "picture.id in (select tag.picture_id"
