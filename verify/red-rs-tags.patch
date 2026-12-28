@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/RailTags.vue
++++ b/frontend/src/components/panels/RailTags.vue
+@@ -1696,7 +1696,7 @@
+ // The live stream reopened without replaying the tag changes it missed.
+ watch(
+   () => wsStore.wsResync,
+-  () => void refreshSelectionTags(),
++  () => {},
+ );
+ 
+ onMounted(() => {

@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -5428,7 +5428,7 @@
+         return count <= 1 ? "" : `Stack of ${count} images`;
+       })(),
+       problemBadgeVisible:
+-        showProblemIcon.value && !!thumbSrc && penalisedTags.length > 0,
++        showProblemIcon.value && !!thumbSrc,
+       problemTitle: penalisedTags.length
+         ? `Penalised tags: ${penalisedTags.join(", ")}`
+         : "",

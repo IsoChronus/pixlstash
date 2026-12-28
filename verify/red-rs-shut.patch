@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/StatsSidebar.vue
++++ b/frontend/src/components/panels/StatsSidebar.vue
+@@ -792,7 +792,7 @@
+ watch(
+   () => wsStore.wsResync,
+   () => {
+-    if (sidebarStore.statsOpen) refreshStats();
++    refreshStats();
+     if (oneId.value != null) refreshOne();
+   },
+ );

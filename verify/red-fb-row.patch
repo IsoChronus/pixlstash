@@ -1,0 +1,13 @@
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -5386,8 +5386,8 @@
+     const drawn = item.thumbnail
+       ? item
+       : filmstripThumbs.value.get(String(item.id));
+-    const penalisedTags = Array.isArray(drawn?.penalised_tags)
+-      ? drawn.penalised_tags
++    const penalisedTags = Array.isArray(item?.penalised_tags)
++      ? item.penalised_tags
+       : [];
+     const thumbSrc = (() => {
+       const thumbnail = String(drawn?.thumbnail || "");
