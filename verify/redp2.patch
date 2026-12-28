@@ -1,0 +1,11 @@
+--- a/pixlstash/tagger_plugins/registry.py
++++ b/pixlstash/tagger_plugins/registry.py
+@@ -468,7 +468,7 @@
+             # rather than take the whole Auto-tagging screen - or the boot -
+             # down with it.
+             instance.plugin_schema()
+-        except (Exception, SystemExit) as exc:
++        except Exception as exc:
+             message = f"Failed to initialise {cls.__name__}: {_describe_failure(exc)}"
+             logger.warning("%s (user tagger plugin '%s')", message, stem, exc_info=True)
+             self._errors.append(PluginLoadError(name=stem, message=message))

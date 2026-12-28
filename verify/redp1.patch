@@ -1,0 +1,11 @@
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -11,7 +11,7 @@
+ # Pinned above it: 1.6.0 cuts request.url.path at a decoded "?" or "#",
+ # and the auth middleware's other path checks still read it.
+ starlette==1.10.0
+-uvicorn==0.53.0
++uvicorn==0.40.0
+ uvicorn[standard]==0.53.0
+ setuptools==84.1.0
+ wheel==0.46.3
