@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import select
 
 from pixlstash.db_models import Face, Picture, Tag, make_description_sentinel
@@ -387,6 +388,55 @@ def test_training_captions_reads_each_pictures_caption_and_tags(env):
     assert captions == ["An elderly man reading in a garden.", ""]
     assert tags[0] == []
     assert sorted(tags[1]) == ["beard", "old man"]
+
+
+def test_the_train_dialog_reads_tags_as_rows_in_the_order_they_were_stored(env):
+    """A large set has tens of thousands of tags, so none is built as an object.
+
+    The sample prompts join the tags and look for scenes of two words, so
+    another order (the index's is alphabetical) could change what they offer.
+    """
+    client, server = env
+    quiesce_background_work(server)
+    set_id = _create_set(client, "TagRowsSet")
+    stored = ["room", "living", "__tag:test-tagger", "left, right", "", "a_man"]
+
+    def place(session):
+        ids = []
+        for n, values in enumerate((stored, ["__tag"], [])):
+            rel = f"tag_rows_{n}.png"
+            shutil.copy(
+                os.path.join(PICTURES_DIR, "Bad1.png"),
+                os.path.join(server.vault.image_root, rel),
+            )
+            pic = Picture(file_path=rel, imported_at=datetime.now(timezone.utc))
+            session.add(pic)
+            session.commit()
+            session.refresh(pic)
+            ids.append(pic.id)
+            for value in values:
+                session.add(Tag(picture_id=pic.id, tag=value))
+                session.commit()
+        return ids
+
+    for pid in server.vault.db.run_task(place):
+        _add_to_set(client, set_id, pid)
+
+    built = []
+
+    def count(tag, _context):
+        built.append(tag.tag)
+
+    event.listen(Tag, "load", count)
+    try:
+        _captions, tags = ExportUtils.training_captions(server, set_id=set_id)
+        facts = ExportUtils.training_facts(server, set_id=set_id)
+    finally:
+        event.remove(Tag, "load", count)
+
+    assert tags == [["room", "living", "left", "right", "a_man"], [], []]
+    assert (facts["count"], facts["untagged"], facts["uncaptioned"]) == (3, 2, 2)
+    assert built == []
 
 
 def test_a_description_still_pending_is_no_caption(env):

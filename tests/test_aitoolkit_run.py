@@ -12,6 +12,7 @@ triggers and rank, and nothing else.
 import os
 
 import pytest
+import yaml
 
 from pixlstash.utils.training_run_folder import (
     Checkpoint,
@@ -172,7 +173,34 @@ class TestSamples:
         assert run.steps == [100]
 
 
+@pytest.fixture(params=["c", "python"])
+def yaml_parser(request, monkeypatch):
+    """PyYAML with its C parser, and as installed without it."""
+    if request.param == "python":
+        monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+    elif not yaml.__with_libyaml__:
+        pytest.skip("this PyYAML was built without its C parser")
+    return request.param
+
+
+@pytest.mark.usefixtures("yaml_parser")
 class TestConfig:
+    def test_only_a_pyyaml_without_the_c_parser_uses_the_slow_one(
+        self, tmp_path, monkeypatch, yaml_parser
+    ):
+        # The run list reads every run's config again each time the page asks.
+        read = []
+        slow = yaml.scanner.Scanner.fetch_more_tokens
+        monkeypatch.setattr(
+            yaml.scanner.Scanner,
+            "fetch_more_tokens",
+            lambda scanner: read.append(1) or slow(scanner),
+        )
+        run_dir = _run_folder(tmp_path)
+        (run_dir / "config.yaml").write_text(CONFIG, encoding="utf-8")
+        assert read_run(str(run_dir)).rank == 16
+        assert bool(read) == (yaml_parser == "python")
+
     def test_reads_base_model_trigger_and_rank(self, tmp_path):
         run_dir = _run_folder(tmp_path)
         (run_dir / "config.yaml").write_text(CONFIG, encoding="utf-8")
@@ -206,6 +234,20 @@ class TestConfig:
         run = read_run(str(run_dir))
         assert run.config_error is not None
         assert run.steps == [250, 2750]
+
+    def test_a_config_that_is_not_utf8_is_recorded_not_raised(self, tmp_path):
+        run_dir = _run_folder(tmp_path)
+        (run_dir / "config.yaml").write_bytes("trigger_word: café\n".encode("latin-1"))
+        run = read_run(str(run_dir))
+        assert run.config_error.startswith("could not read config.yaml: ")
+        assert run.steps == [250, 2750]
+
+    def test_an_empty_config_is_no_error(self, tmp_path):
+        run_dir = _run_folder(tmp_path)
+        (run_dir / "config.yaml").write_bytes(b"")
+        run = read_run(str(run_dir))
+        assert run.config_error is None
+        assert run.base_model is None
 
     def test_linear_true_is_not_read_as_rank_one(self, tmp_path):
         # bool is a subclass of int, so a naive isinstance check invents rank 1.

@@ -274,9 +274,12 @@ def _apply_config(run: TrainingRun) -> None:
         )
         return
 
+    # The run list reads every run's config each time it is asked for, so use the
+    # much faster C parser. Not every PyYAML is built with it.
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            parsed = yaml.safe_load(handle)
+            parsed = yaml.load(handle, Loader=loader)
     except (OSError, UnicodeDecodeError) as exc:
         run.config_error = f"could not read {os.path.basename(path)}: {exc}"
         logger.warning("Could not read ai-toolkit config %s: %s", path, exc)
