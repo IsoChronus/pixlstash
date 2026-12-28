@@ -76,6 +76,10 @@ class MyPlugin(ImagePlugin):
     # RGBA to carry the alpha itself.  See docs/writing-image-filter-plugins.md §4.
     transparency = ""
 
+    # Set to True if no output depends on another picture of the selection.
+    # run() then gets a long selection in several calls, which needs less memory.
+    runs_in_groups = False
+
     def parameter_schema(self) -> list[dict[str, Any]]:
         """Declare the parameters your plugin exposes in the UI.
 

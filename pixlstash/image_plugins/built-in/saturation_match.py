@@ -299,6 +299,7 @@ class SaturationMatchPlugin(ImagePlugin):
     supports_images = True
     supports_videos = False
     transparency = "restore"
+    runs_in_groups = True
 
     def __init__(self) -> None:
         self._parser = None

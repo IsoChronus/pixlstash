@@ -22,6 +22,7 @@ class RotatePlugin(ImagePlugin):
     supports_videos = True
     supports_animation = True
     transparency = "rgba"
+    runs_in_groups = True
 
     MODES = {
         "90_left": "90° Left (counter-clockwise)",

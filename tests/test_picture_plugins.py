@@ -1,6 +1,8 @@
 import asyncio
+import gc
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,10 +17,12 @@ from datetime import datetime, timezone
 from io import BytesIO
 
 from fastapi.testclient import TestClient
-from PIL import Image
-from sqlmodel import Session, select
+from PIL import Image, PngImagePlugin
+from pillow_heif import register_heif_opener
+from sqlmodel import Session, SQLModel, create_engine, select
 
-from pixlstash.db_models import make_description_sentinel
+from pixlstash.db_models import Picture, make_description_sentinel
+from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing import ffmpeg_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -1314,7 +1318,7 @@ def test_a_run_that_leaves_something_out_returns_each_notice_once(monkeypatch):
         (SimpleNamespace(id=2, description=""), still, "MP4", "/home/me/clip-b.mp4"),
         (SimpleNamespace(id=3, description=""), still, "PNG", "/home/me/still.png"),
     ]
-    monkeypatch.setattr(service, "_load_input_images", lambda _server, _ids: loaded)
+    monkeypatch.setattr(service, "_load_input_images", lambda *_: loaded)
     no_sound = "No ffmpeg on this install, so the filtered video has no sound."
 
     class DropsTheSound(ImagePlugin):
@@ -1550,37 +1554,59 @@ def _write_animation(path: str, fmt: str) -> None:
     )
 
 
-def _run_on_files(monkeypatch, plugin, sources: list[str], params: dict, **kwargs):
+def _library(sources: list[str]):
+    """A server whose library holds the files as pictures 7, 8, ..."""
+    engine = create_engine("sqlite://")
+    tables = [Picture.__table__, PictureMove.__table__]
+    SQLModel.metadata.create_all(engine, tables=tables)
+
+    def run(func, *args):
+        with Session(engine, expire_on_commit=False) as session:
+            return func(session, *args)
+
+    def add(session: Session):
+        for place, source in enumerate(sources):
+            extension = os.path.splitext(source)[1][1:].upper()
+            session.add(Picture(id=7 + place, file_path=source, format=extension))
+        session.commit()
+
+    run(add)
+    db = SimpleNamespace(run_task=run, run_immediate_read_task=run)
+    return SimpleNamespace(
+        vault=SimpleNamespace(db=db, library_picture_path=lambda path: path)
+    )
+
+
+def _run_on_files(
+    monkeypatch,
+    plugin,
+    sources: list[str],
+    params: dict,
+    import_options: dict | None = None,
+    server=None,
+    **kwargs,
+):
     """Run *plugin* on the files as pictures 7, 8, ... and return its answer and
-    the encoded outputs. New pictures get the ids 101, 102, ..."""
+    the encoded outputs. New pictures get the ids 101, 102, ... The keywords of
+    the import are put in *import_options*."""
     from pixlstash.image_plugins import service
 
-    pictures = [
-        SimpleNamespace(
-            id=7 + place,
-            file_path=source,
-            format=os.path.splitext(source)[1][1:].upper(),
-            created_at=None,
-            description="",
-        )
-        for place, source in enumerate(sources)
-    ]
-    server = SimpleNamespace(
-        vault=SimpleNamespace(
-            db=SimpleNamespace(run_task=lambda _fn, _ids: pictures),
-            library_picture_path=lambda path: path,
-        )
-    )
     imported = []
 
-    def fake_import(_server, _sources, entries, **_kwargs):
+    def fake_import(_server, _sources, entries, **options):
         imported.extend(entries)
+        if import_options is not None:
+            import_options.update(options)
         new_ids = [101 + place for place in range(len(entries))]
         return new_ids, [], new_ids
 
     monkeypatch.setattr(service, "import_derived_outputs", fake_import)
     result = service.apply_plugin_to_pictures(
-        server, plugin, [pic.id for pic in pictures], params, **kwargs
+        server or _library(sources),
+        plugin,
+        [7 + place for place in range(len(sources))],
+        params,
+        **kwargs,
     )
     return result, imported
 
@@ -1801,6 +1827,7 @@ def _animation_filter(**attributes):
         name = "test-inverts"
         display_name = "Invert"
         supports_animation = True
+        runs_in_groups = True
 
         def parameter_schema(self):
             return []
@@ -1915,11 +1942,15 @@ def test_a_gif_cut_in_its_second_frame_header_is_a_still(monkeypatch, tmp_path, 
         assert getattr(out, "n_frames", 1) == 1
 
 
+@pytest.mark.parametrize("group_pixels", [48_000_000, 1])
 def test_an_error_names_the_picture_by_its_place_in_the_selection(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, group_pixels
 ):
     """A filter counts the images it was handed. Animations and videos run on
     their own, so its place 0 is not the first picture of the selection."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", group_pixels)
 
     def run(self, images, parameters=None, error_callback=None, **_):
         if len(images) == 1:
@@ -1944,8 +1975,14 @@ def test_an_error_names_the_picture_by_its_place_in_the_selection(
     assert places == {"video": 1, "still": 2}
 
 
-def test_progress_counts_an_animation_as_one_picture(monkeypatch, tmp_path):
+@pytest.mark.parametrize("group_pixels", [48_000_000, 1])
+def test_progress_counts_an_animation_as_one_picture(
+    monkeypatch, tmp_path, group_pixels
+):
     """Three pictures are three steps, however many frames one of them has."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", group_pixels)
     paths = [str(tmp_path / name) for name in ("a.gif", "b.png", "c.gif", "d.png")]
     for path in paths:
         if path.endswith(".gif"):
@@ -1958,6 +1995,37 @@ def test_progress_counts_an_animation_as_one_picture(monkeypatch, tmp_path):
     steps = [(event["current"], event["total"]) for event in result["progress"]]
     assert steps == [(1, 4), (2, 4), (3, 4), (4, 4)]
     assert [event["progress"] for event in result["progress"]] == [25, 50, 75, 100]
+
+
+@pytest.mark.parametrize("group_pixels", [48_000_000, 2 * 64])
+def test_progress_in_smaller_steps_than_pictures_ends_at_100_percent(
+    monkeypatch, tmp_path, group_pixels
+):
+    """This filter counts tiles, four in each picture."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", group_pixels)
+
+    def run(self, images, parameters=None, progress_callback=None, **_):
+        tiles = 4 * len(images)
+        for tile in range(1, tiles + 1):
+            self.report_progress(
+                progress_callback, current=tile, total=tiles, message="Tile"
+            )
+        return [image.point(lambda value: 255 - value) for image in images]
+
+    moving = str(tmp_path / "moving.gif")
+    _write_animation(moving, "GIF")
+
+    result, _entries = _run_on_files(
+        monkeypatch,
+        _animation_filter(run=run),
+        [moving, *_write_cut_outs(tmp_path, 4)],
+        {},
+    )
+
+    steps = [(event["current"], event["total"]) for event in result["progress"]]
+    assert steps == [(1, 5)] + [(1 + tile // 4, 5) for tile in range(1, 17)]
 
 
 def test_a_notice_about_an_animation_names_its_picture(monkeypatch, tmp_path):
@@ -1990,6 +2058,508 @@ def test_a_notice_about_an_animation_names_its_picture(monkeypatch, tmp_path):
         {"plugin": "test-drops-the-profile", "message": "3 images.", "index": 1},
         {"plugin": "test-drops-the-profile", "message": "1 images.", "index": 0},
     ]
+
+
+def _write_cut_outs(folder, count: int) -> list[str]:
+    """8x8 pictures, each a colour of its own with a clear left half and a
+    text of its own."""
+    paths = []
+    for place in range(count):
+        image = Image.new("RGBA", (8, 8), (place, 40, 80, 255))
+        image.paste((0, 0, 0, 0), (0, 0, 4, 8))
+        text = PngImagePlugin.PngInfo()
+        text.add_text("prompt", f"prompt {place}")
+        paths.append(str(folder / f"{place:02}.png"))
+        image.save(paths[-1], pnginfo=text)
+    return paths
+
+
+@pytest.mark.parametrize("extension", [".png", ".mp4", ".gif"])
+def test_a_longer_selection_does_not_hold_more_decoded_pictures(
+    monkeypatch, tmp_path, extension
+):
+    """Three times the pictures need no more memory: a picture is decoded for
+    its group and let go when its output is encoded."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    size = (38, 26)
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 4 * size[0] * size[1])
+    alive = []
+
+    def count():
+        gc.collect()
+        alive.append(
+            sum(
+                isinstance(thing, Image.Image) and thing.size == size
+                for thing in gc.get_objects()
+            )
+        )
+
+    class Inverts(ImagePlugin):
+        name = "test-counts-decoded-pictures"
+        supports_videos = True
+        supports_animation = True
+        runs_in_groups = True
+        # The size of an animation's output is compared with its first frame.
+        keeps_faces = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, **_):
+            outputs = [image.point(lambda value: 255 - value) for image in images]
+            count()
+            return outputs
+
+        def run_video(self, source_path, parameters=None, **_):
+            still = Image.new("RGB", size, (1, 2, 3))
+            count()
+            return still
+
+    most = {}
+    for length in (8, 24):
+        paths = []
+        for place in range(length):
+            paths.append(str(tmp_path / f"{place}{extension}"))
+            if extension == ".mp4":
+                _write_test_video(paths[-1], *size, 2)
+                continue
+            image = Image.new("RGB", size, (place, 40, 80))
+            more = {}
+            if extension == ".gif":
+                second = Image.new("RGB", size, (200, 40, 80))
+                more = {"save_all": True, "append_images": [second]}
+            image.save(paths[-1], **more)
+        alive.clear()
+        result, entries = _run_on_files(monkeypatch, Inverts(), paths, {})
+        assert len(result["created_picture_ids"]) == len(entries) == length
+        most[length] = max(alive)
+
+    assert most[24] == most[8]
+
+
+def _numbering_filter(calls: list[dict], **attributes):
+    """A filter that notes how it was called, and reports on the red-6 picture."""
+    from pixlstash.image_plugins.base import ImagePlugin
+
+    class Numbers(ImagePlugin):
+        name = "test-numbers"
+        transparency = "restore"
+        reports_notices = True
+
+        def parameter_schema(self):
+            return []
+
+        def run(
+            self,
+            images,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+            captions=None,
+            notice_callback=None,
+        ):
+            calls.append({"plugin": self, "captions": captions})
+            for place, image in enumerate(images):
+                if image.getpixel((7, 0))[0] == 6:
+                    self.report_error(error_callback, index=place, message="Failed")
+                    self.report_notice(notice_callback, index=place, message="Six.")
+                self.report_progress(
+                    progress_callback,
+                    current=place + 1,
+                    total=len(images),
+                    message=f"Numbered {place + 1}/{len(images)}",
+                )
+            return [image.point(lambda value: value + 100) for image in images]
+
+    return type("Filter", (Numbers,), attributes)()
+
+
+def test_a_run_in_groups_answers_for_the_whole_selection(monkeypatch, tmp_path):
+    """Captions, progress, errors, notices, transparency and the order of the
+    outputs are those of one run, and everything is imported at once."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 4 * 64)
+    paths = _write_cut_outs(tmp_path, 10)
+    captions = [f"picture {place}" for place in range(10)]
+    calls = []
+
+    result, entries = _run_on_files(
+        monkeypatch,
+        _numbering_filter(calls, runs_in_groups=True),
+        paths,
+        {},
+        captions=captions,
+    )
+
+    assert [call["captions"] for call in calls] == [
+        captions[:4],
+        captions[4:8],
+        captions[8:],
+    ]
+    # One instance, so a model it loaded for the first group is still there.
+    assert len({id(call["plugin"]) for call in calls}) == 1
+    # A second import would start at 101 again.
+    assert result["output_picture_ids"] == list(range(101, 111))
+    pixels = []
+    for data, _ext in entries:
+        with Image.open(BytesIO(data)) as out:
+            pixels.append((out.getpixel((0, 0))[3], out.getpixel((7, 0))))
+    assert pixels == [(0, (100 + place, 140, 180, 255)) for place in range(10)]
+    steps = [
+        (event["current"], event["total"], event["message"])
+        for event in result["progress"]
+    ]
+    assert steps == [
+        (done, 10, f"Processed picture {done}/10") for done in range(1, 11)
+    ]
+    assert [error["index"] for error in result["errors"]] == [6]
+    assert [notice["index"] for notice in result["notices"]] == [6]
+
+
+@pytest.mark.parametrize("wide", [None, "00.png", "05.png", "03.gif"])
+def test_faces_are_copied_only_when_every_output_kept_its_size(
+    monkeypatch, tmp_path, wide
+):
+    """In whichever group the picture that changed its size was."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 4 * 64)
+
+    def run(self, images, parameters=None, **_):
+        return [
+            image.resize((12, 8)) if image.width == 24 else image.point(lambda v: v + 1)
+            for image in images
+        ]
+
+    paths = _write_cut_outs(tmp_path, 6)
+    if wide:
+        paths[int(wide[:2])] = str(tmp_path / wide)
+        _write_animation(str(tmp_path / "03.gif"), "GIF")
+        if wide.endswith(".png"):
+            Image.new("RGB", (24, 16), (10, 20, 30)).save(tmp_path / wide)
+    options = {}
+
+    _run_on_files(
+        monkeypatch,
+        _animation_filter(run=run, keeps_faces=True),
+        paths,
+        {},
+        import_options=options,
+    )
+
+    assert options["copy_faces"] is (wide is None)
+
+
+def test_a_picture_in_a_later_group_gets_its_own_context_and_layers(
+    monkeypatch, tmp_path
+):
+    """The layers a filter drew are noted for the output it drew them on."""
+    from pixlstash.image_plugins import service
+
+    marked = {}
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 2 * 64)
+    monkeypatch.setattr(
+        service,
+        "_picture_contexts",
+        lambda _server, ids, _images: [{"picture_id": id_} for id_ in ids],
+    )
+    monkeypatch.setattr(
+        service,
+        "_mark_skin_detail_applied",
+        lambda _server, layers: marked.update(layers),
+    )
+
+    def run(self, images, parameters=None, picture_context=None, **_):
+        for image, context in zip(images, picture_context):
+            red = image.getpixel((7, 0))[0]
+            context["drawn_layer_ids"] = [red, context["picture_id"]]
+        return [image.point(lambda value: value + 100) for image in images]
+
+    _run_on_files(
+        monkeypatch,
+        _animation_filter(run=run, needs_picture_context=True),
+        _write_cut_outs(tmp_path, 4),
+        {},
+    )
+
+    assert marked == {101 + place: {place, 7 + place} for place in range(4)}
+
+
+@pytest.mark.parametrize(
+    ("attributes", "count"),
+    [
+        # The last picture reaches the limit here, and nothing comes after it.
+        pytest.param({"runs_in_groups": True}, 4, id="one-group"),
+        pytest.param({}, 10, id="needs-the-whole-selection"),
+    ],
+)
+def test_one_call_gets_every_picture_and_keeps_its_own_messages(
+    monkeypatch, tmp_path, attributes, count
+):
+    """A filter that does not say it can run in groups may compare the pictures
+    with each other, so it gets all of them at once."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 4 * 64)
+    calls = []
+
+    result, _entries = _run_on_files(
+        monkeypatch,
+        _numbering_filter(calls, **attributes),
+        _write_cut_outs(tmp_path, count),
+        {},
+    )
+
+    assert len(calls) == 1
+    assert [event["message"] for event in result["progress"]] == [
+        f"Numbered {place}/{count}" for place in range(1, count + 1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "params"),
+    [
+        ("blur_sharpen", {}),
+        ("brightness_contrast", {"contrast": 1.5}),
+        ("camera_filter", {}),
+        ("colour_filter", {}),
+        ("crop", {}),
+        # Its errors are drawn at random, and 0 means the default rate.
+        ("pixelate", {"error_rate": 1e-12}),
+        ("rotate", {}),
+        ("scaling", {}),
+    ],
+)
+def test_a_built_in_filter_gives_the_same_pictures_in_groups(
+    monkeypatch, tmp_path, name, params
+):
+    """What it makes of a picture does not depend on the pictures beside it."""
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin(name)
+    paths = [str(tmp_path / f"{place}.png") for place in range(3)]
+    for place, path in enumerate(paths):
+        noise = Image.effect_noise((64, 48), 20 + 40 * place)
+        Image.merge("RGB", (noise, noise.rotate(180), noise)).save(path)
+
+    run = plugin.run
+    calls = []
+
+    def noted(_self, images, **kwargs):
+        calls.append(len(images))
+        return run(images, **kwargs)
+
+    monkeypatch.setattr(type(plugin), "run", noted)
+
+    _result, at_once = _run_on_files(monkeypatch, plugin, paths, params)
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 1)
+    _result, in_groups = _run_on_files(monkeypatch, plugin, paths, params)
+
+    assert calls == [3, 1, 1, 1]
+    assert len(at_once) == 3
+    assert in_groups == at_once
+
+
+@pytest.mark.parametrize("extension", [".png", ".jpg", ".webp"])
+def test_an_unreadable_picture_refuses_the_run_before_the_filter_starts(
+    monkeypatch, tmp_path, extension
+):
+    """Also when its own group would come much later."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 64)
+    paths = _write_cut_outs(tmp_path, 3)
+    paths[2] = str(tmp_path / f"cut{extension}")
+    Image.effect_noise((64, 64), 60).convert("RGB").save(paths[2])
+    with open(paths[2], "r+b") as handle:
+        handle.truncate(100)
+    calls = []
+
+    with pytest.raises(ValueError, match="Could not load image/video data: 9"):
+        _run_on_files(
+            monkeypatch, _numbering_filter(calls, runs_in_groups=True), paths, {}
+        )
+
+    assert calls == []
+
+
+@pytest.mark.parametrize("saved", ["row", "record", "queue"])
+def test_a_file_that_moves_during_the_run_is_found_again(monkeypatch, tmp_path, saved):
+    """Its output and the text in it are those of a run without a move. The new
+    path is in the picture's row, or only in the record of the move, or still
+    waits in the writer queue."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 64)
+    paths = _write_cut_outs(tmp_path, 3)
+    (tmp_path / "project").mkdir()
+    moved = str(tmp_path / "project" / "02.png")
+    server = _library(paths)
+    db = server.vault.db
+    run_task = db.run_task
+
+    def save_row(session: Session):
+        session.get(Picture, 9).file_path = moved
+        session.commit()
+
+    def save_record(session: Session, old_path: str, new_path: str):
+        session.add(PictureMove(picture_id=9, old_path=old_path, new_path=new_path))
+        session.commit()
+
+    # An earlier move, to a place that holds another picture by now.
+    run_task(save_record, "elsewhere.png", paths[1])
+
+    def save_row_first(func, *args):
+        run_task(save_row)
+        return run_task(func, *args)
+
+    def move_the_last_file():
+        os.replace(paths[2], moved)
+        if saved == "row":
+            run_task(save_row)
+            # Another picture can have taken its old place by now.
+            shutil.copy(paths[1], paths[2])
+        elif saved == "record":
+            run_task(save_record, paths[2], moved)
+        else:
+            db.run_task = save_row_first
+
+    def run(self, images, parameters=None, **_):
+        if self.move and images[0].getpixel((7, 0))[0] == 0:
+            move_the_last_file()
+        return [image.point(lambda value: value + 100) for image in images]
+
+    _result, unmoved = _run_on_files(
+        monkeypatch, _animation_filter(run=run, move=False), paths, {}
+    )
+    _result, entries = _run_on_files(
+        monkeypatch, _animation_filter(run=run, move=True), paths, {}, server=server
+    )
+
+    assert os.path.exists(moved)
+    assert b"prompt 2" in unmoved[2][0]
+    assert entries == unmoved
+
+
+def test_a_file_deleted_during_the_run_stops_it_and_adds_nothing(monkeypatch, tmp_path):
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 64)
+    paths = _write_cut_outs(tmp_path, 3)
+    options = {}
+
+    def run(self, images, parameters=None, **_):
+        Path(paths[2]).unlink(missing_ok=True)
+        return [image.point(lambda value: value + 100) for image in images]
+
+    with pytest.raises(ValueError, match="Could not load image/video data: 9"):
+        _run_on_files(
+            monkeypatch,
+            _animation_filter(run=run),
+            paths,
+            {},
+            import_options=options,
+        )
+
+    assert options == {}
+
+
+@pytest.mark.parametrize(
+    ("name", "groups_done"),
+    # Animations and videos have their turn before the stills.
+    [("cut.bmp", 2), ("cut.heic", 2), ("moving.webp", 0), ("cut.mp4", 0)],
+)
+def test_a_file_that_breaks_when_it_is_decoded_gives_the_same_error(
+    monkeypatch, tmp_path, name, groups_done
+):
+    """Nothing is wrong with it when it is opened, and a video is not looked at
+    before the run. The run stops when its turn comes, and adds nothing."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 64)
+    register_heif_opener()
+    path = tmp_path / name
+    if name == "moving.webp":
+        _write_animation(str(path), "WEBP")
+        data = bytearray(path.read_bytes())
+        # No such way to store the transparency, which starts the first frame.
+        data[data.index(b"ALPH") + 8] = 255
+        path.write_bytes(data)
+    else:
+        if name == "cut.mp4":
+            _write_test_video(str(path), 64, 64, 3)
+        else:
+            Image.effect_noise((64, 64), 60).convert("RGB").save(path)
+        os.truncate(path, path.stat().st_size // 2)
+
+    def run_video(self, source_path, **_):
+        raise ValueError("Words of the filter.")
+
+    calls = []
+    options = {}
+    plugin = _numbering_filter(
+        calls,
+        runs_in_groups=True,
+        supports_animation=True,
+        supports_videos=True,
+        run_video=run_video,
+    )
+    with pytest.raises(ValueError, match="^Could not load image/video data: 9$"):
+        _run_on_files(
+            monkeypatch,
+            plugin,
+            [*_write_cut_outs(tmp_path, 2), str(path)],
+            {},
+            import_options=options,
+        )
+
+    assert len(calls) == groups_done
+    assert options == {}
+
+
+def test_a_file_is_decoded_once_in_full(monkeypatch, tmp_path):
+    """The look before the run decodes a JPEG at a smaller size, and a PNG that
+    fails its checksums, because a missing end does not stop a decode."""
+    from pixlstash.image_plugins import service
+
+    monkeypatch.setattr(service, "_GROUP_PIXELS", 64)
+    register_heif_opener()
+    paths = _write_cut_outs(tmp_path, 3)
+    os.truncate(paths[2], os.path.getsize(paths[2]) - 12)
+    for extension in ("jpg", "webp", "heic", "avif", "tiff", "bmp"):
+        paths.append(str(tmp_path / f"still.{extension}"))
+        Image.new("RGB", (16, 16), (40, 80, 120)).save(paths[-1])
+    paths.append(str(tmp_path / "moving.gif"))
+    _write_animation(paths[-1], "GIF")
+    paths.append(str(tmp_path / "clip.mp4"))
+    _write_test_video(paths[-1], 64, 64, 2)
+    decoded = {"load_image_or_video": [], "load_image_reduced": []}
+    for name, seen in decoded.items():
+        load = getattr(service.ImageUtils, name)
+
+        def noted(path, *args, load=load, seen=seen):
+            seen.append(path)
+            return load(path, *args)
+
+        monkeypatch.setattr(service.ImageUtils, name, noted)
+
+    plugin = _numbering_filter(
+        [],
+        runs_in_groups=True,
+        supports_animation=True,
+        supports_videos=True,
+        keeps_faces=True,
+        run_video=lambda self, source_path, **_: Image.new("RGB", (64, 64), "white"),
+    )
+    _result, entries = _run_on_files(monkeypatch, plugin, paths, {})
+
+    assert len(entries) == len(paths)
+    assert sorted(decoded["load_image_or_video"]) == sorted(paths)
+    assert decoded["load_image_reduced"] == [paths[2], paths[3]]
 
 
 def test_encoded_plugin_output_is_returned_untouched():
@@ -2068,7 +2638,7 @@ def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
         monkeypatch.setattr(
             service,
             "_load_input_images",
-            lambda _server, _ids: [(video, first_frame, "MP4", source)],
+            lambda *_: [(video, first_frame, "MP4", source)],
         )
 
         def fake_import(_server, sources, entries, *, stack=True, **_kwargs):

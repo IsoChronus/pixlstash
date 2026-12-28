@@ -50,6 +50,7 @@ class PixelatePlugin(ImagePlugin):
     supports_images = True
     supports_videos = False
     transparency = "restore"
+    runs_in_groups = True
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [

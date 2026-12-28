@@ -65,6 +65,7 @@ class ColourFilterPlugin(ImagePlugin):
     supports_videos = True
     supports_animation = True
     transparency = "restore"
+    runs_in_groups = True
 
     FILTER_MODES = {
         "black_and_white",

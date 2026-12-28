@@ -167,6 +167,11 @@ def run(self, images, parameters=None, progress_callback=None,
 - **The returned list must be the same length as `images`, in the same order.** A
   mismatch raises and the whole run fails, so on a per-image failure append a fallback
   (usually `image.copy()`) and report the error rather than dropping the entry.
+- **`images` is every still of the selection, all of them in memory.** Set
+  `runs_in_groups = True` when no output depends on another picture: a long selection
+  then reaches the same plugin object in several `run()` calls of about 48 million
+  pixels each, and needs much less memory. Count progress and indexes within the call,
+  and keep a model you load on `self` for the next one.
 - `captions` is one string per image — the picture's stored description, or `""` — so a
   transform can be caption-conditioned. The caller may override it, but you should treat
   it as "the text for this image".

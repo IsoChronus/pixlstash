@@ -22,6 +22,7 @@ class BlurSharpenPlugin(ImagePlugin):
     supports_videos = True
     supports_animation = True
     transparency = "restore"
+    runs_in_groups = True
 
     MODES = {"blur", "sharpen", "motion_blur", "camera_shake"}
 

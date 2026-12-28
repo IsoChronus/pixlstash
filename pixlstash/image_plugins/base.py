@@ -112,6 +112,11 @@ class ImagePlugin(ABC):
             told, and the output still counts as a success. Report one with
             ``self.report_notice``. False (the default) leaves the call
             exactly as it was.
+        runs_in_groups: Whether ``run`` may be called several times for one
+            selection, each time with some of its images, so that a long
+            selection is never in memory all at once. Set it only when no
+            output depends on another image. False (the default) hands ``run``
+            the whole selection in one call.
     """
 
     name: str = ""
@@ -129,6 +134,7 @@ class ImagePlugin(ABC):
     keeps_faces: bool = False
     transparency: str = ""
     reports_notices: bool = False
+    runs_in_groups: bool = False
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.

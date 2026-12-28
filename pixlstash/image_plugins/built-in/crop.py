@@ -29,6 +29,7 @@ class CropPlugin(ImagePlugin):
     supports_videos = False
     supports_animation = True
     transparency = "rgba"
+    runs_in_groups = True
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         def fraction(name: str, label: str, default: float, what: str) -> dict:

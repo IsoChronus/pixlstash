@@ -32,6 +32,7 @@ class ExtractFramePlugin(ImagePlugin):
     models = []
     supports_images = False
     supports_videos = True
+    runs_in_groups = True
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [

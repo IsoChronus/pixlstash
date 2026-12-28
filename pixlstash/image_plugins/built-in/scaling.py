@@ -26,6 +26,7 @@ class ScalingPlugin(ImagePlugin):
     supports_videos = False
     supports_animation = True
     transparency = "rgba"
+    runs_in_groups = True
 
     SCALE_FACTORS = ["0.25", "0.5", "1.25", "1.5", "2.0", "4.0"]
     RESAMPLERS = {

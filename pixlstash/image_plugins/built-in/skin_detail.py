@@ -47,6 +47,7 @@ class SkinDetailPlugin(ImagePlugin):
     needs_picture_context = True
     keeps_faces = True
     transparency = "restore"
+    runs_in_groups = True
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [

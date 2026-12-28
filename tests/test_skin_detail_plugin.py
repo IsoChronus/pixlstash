@@ -275,9 +275,7 @@ def test_the_service_passes_a_context_only_to_a_plugin_that_asks_for_one(monkeyp
             "/nonexistent.png",
         )
     ]
-    monkeypatch.setattr(
-        plugin_service, "_load_input_images", lambda server, ids: loaded
-    )
+    monkeypatch.setattr(plugin_service, "_load_input_images", lambda *_: loaded)
     monkeypatch.setattr(
         plugin_service,
         "_picture_contexts",
