@@ -248,13 +248,12 @@ export const useWorkflowsStore = defineStore("workflows", () => {
    * The bulk verb that is running, or `""`.
    *
    * **One at a time, and the surfaces read it.** Every verb below writes once
-   * per key and each write runs a whole `read_grid()` on the server, so a
-   * selection of forty is forty serial round trips with nothing on screen
-   * saying so — and a second press part-way through re-issues writes against
-   * state the first press has already changed. That is not merely wasted: the
-   * second pass 404s on a file already trashed,
-   * and the refusal count then reports a FAILURE for an operation that
-   * succeeded.
+   * per key, and each hide or delete counts every workflow's pictures on the
+   * server, so a selection of forty is forty serial round trips with nothing
+   * on screen saying so — and a second press part-way through re-issues writes
+   * against state the first press has already changed. That is not merely
+   * wasted: the second pass 404s on a file already trashed, and the refusal
+   * count then reports a FAILURE for an operation that succeeded.
    *
    * Named rather than a boolean, so a surface can show the spinner on the
    * control that was actually pressed (`WorkflowTab` already does this with a
@@ -637,8 +636,8 @@ export const useWorkflowsStore = defineStore("workflows", () => {
    * none of it worked — `WorkflowTab.hideSelected` learned that first and this
    * is that lesson moved somewhere both surfaces reach.
    *
-   * Serial, not `Promise.all`: each write runs a whole `read_grid()` on the
-   * server, and the hub is single-writer.
+   * Serial, not `Promise.all`: each hide or delete counts every workflow's
+   * pictures on the server, and the hub is single-writer.
    *
    * @returns {Promise<{done: number, refused: number, written: string[]}>}
    */

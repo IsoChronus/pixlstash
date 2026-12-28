@@ -3859,8 +3859,8 @@ own row.
   refused**: refusing would drop a second click made while the first write
   is out and leave its control looking dead. The multi-select Hide loops one
   card at a time for a second reason: there is no bulk route, and each PATCH
-  runs a whole `read_grid()` inside `_read_detail`. And the selection moves
-  while a write is out, so `stillOn()` drops an answer for a card that has
+  counts every workflow's pictures inside `_read_detail`. And the selection
+  moves while a write is out, so `stillOn()` drops an answer for a card that has
   gone. The tab has no notes box or node-name list: the workflow's `notes`
   stay on the API (`PATCH /workflows/{id}`) but nothing on the tab reads or
   writes them.

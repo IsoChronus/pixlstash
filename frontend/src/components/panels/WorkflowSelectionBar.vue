@@ -363,12 +363,13 @@ const noun = computed(() =>
 /**
  * A bulk write is out, so nothing else may be started.
  *
- * Every verb here writes once per selected card, serially, and each write
- * costs a whole grid read on the server — so a selection of forty is forty
- * round trips with the pill still live. A second press part-way through does
- * not merely duplicate work: it re-issues writes against state the first press
- * has already changed, and the 404s that come back are counted as refusals, so
- * the reader is told an operation FAILED immediately after it succeeded.
+ * Every verb here writes once per selected card, serially, and each hide or
+ * delete counts every workflow's pictures on the server — so a selection of
+ * forty is forty round trips with the pill still live. A second press part-way
+ * through does not merely duplicate work: it re-issues writes against state the
+ * first press has already changed, and the 404s that come back are counted as
+ * refusals, so the reader is told an operation FAILED immediately after it
+ * succeeded.
  *
  * The store owns the flag (`verbBusy`) rather than this component, because the
  * rail's Workflow tab fires two of the same verbs and the two surfaces have to
