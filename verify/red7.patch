@@ -1,0 +1,12 @@
+--- a/pixlstash/routes/model_moves.py
++++ b/pixlstash/routes/model_moves.py
+@@ -695,9 +695,6 @@
+     keep = os.path.realpath(keep)
+     vacated = []
+     for root, dirs, _files in os.walk(path):
+-        dirs[:] = [
+-            name for name in dirs if os.path.realpath(os.path.join(root, name)) != keep
+-        ]
+         vacated.extend(os.path.join(root, name) for name in dirs)
+     for child in reversed(vacated):
+         try:
