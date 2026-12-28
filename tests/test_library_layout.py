@@ -2960,6 +2960,51 @@ def test_an_undo_moves_a_picture_back_to_a_name_that_is_now_a_render(
     assert early == {5: [1], 20: [1]}
 
 
+def test_an_undo_holds_one_root_for_the_pictures_of_a_folder(library, tmp_path):
+    session, root = library["session"], library["root"]
+    theirs = str(tmp_path / "theirs")
+    folder = ReferenceFolder(folder=theirs, label="theirs")
+    session.add(folder)
+    session.commit()
+    applied, back = [], []
+    for name in ("a", "b", "c", "d"):
+        picture = session.get(Picture, _plant(library, f"new/{name}.png"))
+        recorded = f"old/{name}.png"
+        if name in "cd":
+            os.makedirs(os.path.join(theirs, "new"), exist_ok=True)
+            outside = os.path.join(theirs, "new", f"{name}.png")
+            os.rename(os.path.join(root, picture.file_path), outside)
+            picture.file_path, picture.reference_folder_id = outside, folder.id
+            session.commit()
+            recorded = os.path.join(theirs, "old", f"{name}.png")
+        back.append(recorded)
+        assert engine.restore_location(
+            session, picture.id, recorded, image_root=root, applied=applied
+        )
+
+    assert [move.stored_path for move in applied] == back
+    assert [move.root.path for move in applied] == [root, root, theirs, theirs]
+    assert [move.root.reference_folder_id for move in applied] == (
+        [None, None, folder.id, folder.id]
+    )
+    assert applied[0].root is applied[1].root
+    assert applied[2].root is applied[3].root
+
+
+def test_the_new_names_are_only_read_beside_a_render(library):
+    session, root = library["session"], library["root"]
+    _plant(library, "flat/000.png")
+    render = f"flat/000{ORIENTED_CACHE_SUFFIX}.png"
+    read = []
+    for expected in (set(), {render}):
+        landing = (read.append(path) or path for path in (render, "flat/001.png"))
+        found = engine.pictures_at_renders(session, root, ["flat/000.png"], landing)
+        assert found == expected
+        assert len(read) == 2 * len(expected)
+        with open(os.path.join(root, render), "wb") as handle:
+            handle.write(b"a picture that landed here")
+
+
 def test_a_plan_checks_a_destination_folder_once(library, monkeypatch):
     session, root = library["session"], library["root"]
     _settled(library)

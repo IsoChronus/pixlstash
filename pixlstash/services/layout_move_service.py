@@ -898,7 +898,7 @@ def pictures_at_renders(
     index, so each query reads the whole table, and there is one query per
     few hundred renders (three bound lists each, under SQLite's cap).
     """
-    landing_names = {path.casefold() for path in landing}
+    landing_names: Optional[set[str]] = None
     pictures: set[str] = set()
     candidates: list[tuple[str, str, int]] = []
     for old_path in old_paths:
@@ -911,6 +911,9 @@ def pictures_at_renders(
                 if may_be_file(path)
             ]
         for stored, path in cached:
+            if landing_names is None:
+                # Most pictures have no render, so most calls never need these.
+                landing_names = {path.casefold() for path in landing}
             if stored.casefold() in landing_names:
                 pictures.add(stored.casefold())
                 continue
@@ -979,7 +982,7 @@ def drop_left_renders(
     for batch in chunked(moves, RENDER_DROP_BATCH):
         left = [move.old_stored_path or move.source_path for move in batch]
         pictures = pictures_at_renders(
-            session, image_root, left, [move.stored_path for move in batch]
+            session, image_root, left, (move.stored_path for move in batch)
         )
         for path in left:
             ImageUtils.remove_renders(
@@ -1975,6 +1978,9 @@ def restore_location(
         layout=DEFAULT_LAYOUT,
         reference_folder_id=picture.reference_folder_id,
     )
+    if applied and applied[-1].root == root:
+        # Every move is held until the undo commits: one root for them all.
+        root = applied[-1].root
 
     source = absolute_path(picture, root)
     destination = os.path.abspath(
