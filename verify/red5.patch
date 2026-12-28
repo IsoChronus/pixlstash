@@ -1,0 +1,11 @@
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -461,7 +461,7 @@
+             ends = [
+                 until
+                 for until, gpu_only in self._holds.values()
+-                if uses_gpu or not gpu_only
++                if not uses_gpu or not gpu_only
+             ]
+             return min(60.0, max(ends, default=now) - now)
+ 

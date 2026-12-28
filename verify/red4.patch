@@ -1,0 +1,13 @@
+diff --git a/pixlstash/tasks/missing_thumbnail_finder.py b/pixlstash/tasks/missing_thumbnail_finder.py
+index 82eaaad01..1a4ef29cd 100644
+--- a/pixlstash/tasks/missing_thumbnail_finder.py
++++ b/pixlstash/tasks/missing_thumbnail_finder.py
+@@ -19,7 +19,7 @@ from .thumbnail_generation_task import ThumbnailGenerationTask
+ class MissingThumbnailFinder(BaseTaskFinder):
+     """Find pictures missing a generated thumbnail and create a generation task."""
+ 
+-    uses_gpu = False
++    uses_gpu = True
+ 
+     def __init__(self, database, resolve_source, notifier=None, open_picture=None):
+         super().__init__()

@@ -1,0 +1,11 @@
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -563,7 +563,7 @@
+         with self._lock:
+             finders = list(self._task_finders)
+             order_idx = self._finder_order_idx
+-            if gpu_held:
++            if False:
+                 # Imports go on while these are held, so their last "no more
+                 # work" no longer counts: a finder that depends on one waits for
+                 # its next turn. Done before the cycle, whose order changes.

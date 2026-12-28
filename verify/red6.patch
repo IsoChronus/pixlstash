@@ -1,0 +1,13 @@
+diff --git a/pixlstash/tasks/base_task_finder.py b/pixlstash/tasks/base_task_finder.py
+index 5baf0a096..fe33f18b3 100644
+--- a/pixlstash/tasks/base_task_finder.py
++++ b/pixlstash/tasks/base_task_finder.py
+@@ -37,7 +37,7 @@ class BaseTaskFinder(ABC, metaclass=TaskFinderRegistry):
+     # the GPU queue, or lease VRAM from the CPU queue. ``WorkPlanner`` stops
+     # these finders alone while a run waits for VRAM. True unless a finder says
+     # otherwise, so one that does not say cannot start GPU work then.
+-    uses_gpu = True
++    uses_gpu = False
+ 
+     def __init__(self):
+         self._claim_lock = threading.Lock()

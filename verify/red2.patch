@@ -1,0 +1,11 @@
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -614,7 +614,7 @@
+             _PlannerStopping: Shutdown began mid-turn; the caller must abandon
+                 the whole cycle rather than move on to the next finder.
+         """
+-        if self._held_for(finder.uses_gpu) > 0:
++        if self._held_for() > 0:
+             return submitted_any
+         finder_name = finder.finder_name()
+         max_inflight = max(1, int(finder.max_inflight_tasks()))
