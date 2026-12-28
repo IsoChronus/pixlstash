@@ -1,0 +1,12 @@
+diff --git a/pixlstash/vault.py b/pixlstash/vault.py
+index 998778357..05cd83043 100644
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -1931,7 +1931,6 @@ class Vault:
+                 subfolder=subfolder,
+                 delete_source=delete_source,
+                 training_run_id=info["id"],
+-                **_stack_to_join(hub, info["id"]),
+             )
+         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
+         if not landed:

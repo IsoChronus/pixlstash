@@ -1,0 +1,13 @@
+diff --git a/pixlstash/vault.py b/pixlstash/vault.py
+index 998778357..bad167df0 100644
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -1992,7 +1992,7 @@ class Vault:
+             for location in locations:
+                 name = os.path.basename(location["relpath"])
+                 step = location["training_step"]
+-                if step is None or name in brought_in or not written.fullmatch(name):
++                if step is None or not written.fullmatch(name):
+                     continue
+                 stamped = f"{stem}_{step:09d}.safetensors"
+                 take = _take_holding(run_dir, {name, stamped}, location["sha256"])

@@ -1,0 +1,13 @@
+diff --git a/pixlstash/vault.py b/pixlstash/vault.py
+index 998778357..e50ba8a7c 100644
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -237,7 +237,7 @@ def _brought_in(hub, run_dir: str, run_id: int, folder_id: int) -> set[str]:
+         name = os.path.basename(row["relpath"])
+         path = os.path.join(run_dir, name)
+         if os.path.isfile(path) and file_digest(path) == row["sha256"]:
+-            names.add(name)
++            pass
+     return names
+ 
+ 
