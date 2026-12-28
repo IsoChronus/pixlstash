@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/RailTags.vue
++++ b/frontend/src/components/panels/RailTags.vue
+@@ -811,7 +811,7 @@
+     : new Set(),
+ );
+ const isHidden = (name) =>
+-  hiddenTagKeys.value.has(normaliseTag(name)) &&
++  hiddenTagKeys.value.has(fold(name)) &&
+   !keptInSight.value.has(normaliseTag(name));
+ 
+ function keepInSight(names) {

@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/RailTags.vue
++++ b/frontend/src/components/panels/RailTags.vue
+@@ -807,7 +807,7 @@
+ const keptInSight = ref(new Set());
+ const hiddenTagKeys = computed(() =>
+   userPrefsStore.applyTagFilter
+-    ? new Set((userPrefsStore.hiddenTags || []).map(normaliseTag).filter(Boolean))
++    ? new Set((userPrefsStore.hiddenTags || []).map(fold).filter(Boolean))
+     : new Set(),
+ );
+ const isHidden = (name) =>
