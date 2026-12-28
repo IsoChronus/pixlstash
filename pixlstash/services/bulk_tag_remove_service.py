@@ -39,7 +39,7 @@ from pixlstash.utils.service.smart_score_invalidation import (
 )
 from pixlstash.utils.service.tag_prediction_utils import (
     PENALISED_TAG_SET,
-    recompute_anomaly_tag_uncertainty,
+    recompute_anomaly_tag_uncertainties,
 )
 
 logger = get_logger(__name__)
@@ -116,10 +116,9 @@ def remove_tag_in_session(
         )
         session.flush()
         # The uncertainty reads only penalised tags, so any other tag leaves it
-        # as it was and the per-picture recompute can be skipped.
+        # as it was and the recompute can be skipped.
         if tag.strip().lower() in PENALISED_TAG_SET:
-            for pid in touched:
-                recompute_anomaly_tag_uncertainty(session, pid)
+            recompute_anomaly_tag_uncertainties(session, touched)
     logger.info("Bulk tag remove '%s': removed from %d picture(s)", tag, len(touched))
     return touched, sorted(locked)
 
@@ -209,8 +208,7 @@ def add_tag_in_session(
         record_human_labels(session, [(pid, tag) for pid in labelled], POS)
         session.flush()
         if tag.strip().lower() in PENALISED_TAG_SET:
-            for pid in touched:
-                recompute_anomaly_tag_uncertainty(session, pid)
+            recompute_anomaly_tag_uncertainties(session, touched)
     logger.info("Bulk tag add '%s': added to %d picture(s)", tag, len(touched))
     return touched, sorted(locked)
 

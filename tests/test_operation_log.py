@@ -44,7 +44,9 @@ from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, delete, select, update
 
 from pixlstash import auth
+from pixlstash.database import _attach_session_hooks, create_configured_engine
 from pixlstash.db_models import (
+    Character,
     Face,
     Operation,
     Picture,
@@ -52,6 +54,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureStack,
+    Project,
     Tag,
     TagPrediction,
     is_tag_sentinel,
@@ -4140,3 +4143,210 @@ def test_undo_reaches_past_the_bound_variable_limit():
             == []
         )
     engine.dispose()
+
+
+def _bulk_prediction(status, label_state, model_version, confidence):
+    return {
+        "model_version": model_version,
+        "confidence": confidence,
+        "status": status,
+        "predicted_at": "2026-01-02T03:04:05",
+        "label_state": label_state,
+        "label_source": None if label_state == "UNKNOWN" else "human",
+        "labeled_at": None,
+        "label_model_version": None,
+        "label_confidence": None,
+    }
+
+
+def _bulk_cover(pid, deleted):
+    """A stack's first picture, whose sibling the recorder left out of the state."""
+    return {
+        "deleted": {"deleted": deleted, "deleted_at": None},
+        "stack": {
+            "id": pid,
+            "name": None,
+            "position": int(deleted),
+            "resequence": [pid],
+        },
+    }
+
+
+# Each facet a bulk action can change: one picture's facets before and after it.
+_BULK_CHANGES = {
+    "rating": lambda pid: ({"score": 2}, {"score": 4}),
+    "heart": lambda pid: ({"favourite": False}, {"favourite": True}),
+    "description": lambda pid: ({"description": "old"}, {"description": "new"}),
+    "tags": lambda pid: (
+        {"tags": ["calm"], "tag_sources": {"calm": "human"}},
+        {"tags": ["calm", "noise"], "tag_sources": {"calm": "tagger"}},
+    ),
+    "tag predictions": lambda pid: (
+        {
+            "tag_predictions": {
+                "noise": _bulk_prediction("PENDING", "UNKNOWN", "v43", 0.75)
+            }
+        },
+        {
+            "tag_predictions": {
+                "noise": _bulk_prediction("REJECTED", "NEG", "v43", 0.75),
+                "hand made": _bulk_prediction("CONFIRMED", "POS", "manual", 0.0),
+            }
+        },
+    ),
+    "sets": lambda pid: ({"sets": [1]}, {"sets": [2]}),
+    "smart sets": lambda pid: (
+        {"sets": [1], "smart_sets": {"3": "removed"}},
+        {"sets": [1, 3], "smart_sets": {"3": "owner"}},
+    ),
+    "projects": lambda pid: (
+        {"projects": [1], "project_id": 1},
+        {"projects": [2], "project_id": 2},
+    ),
+    "projects alone": lambda pid: ({"projects": [1]}, {"projects": [2]}),
+    "main project": lambda pid: ({"project_id": 1}, {"project_id": None}),
+    "people": lambda pid: (
+        {"characters": {str(pid): 1}, "pending_character_id": None},
+        {"characters": {str(pid): 2}, "pending_character_id": 2},
+    ),
+    "stacks of two": lambda pid: (
+        {"stack": {"id": None, "name": None, "position": None}},
+        {
+            "stack": {
+                "id": 5000 + (pid - 1) // 2,
+                "name": "pair",
+                "position": (pid - 1) % 2,
+            }
+        },
+    ),
+    "scrapheap": lambda pid: (
+        {"deleted": {"deleted": False, "deleted_at": None}},
+        {"deleted": {"deleted": True, "deleted_at": "2026-01-02T03:04:05"}},
+    ),
+    "covers to the scrapheap": lambda pid: (
+        _bulk_cover(pid, False),
+        _bulk_cover(pid, True),
+    ),
+}
+
+# Columns a restore works out itself, before and after the change.
+_BULK_DERIVED = {
+    "tags": ({"anomaly_tag_uncertainty": 0.75}, {"anomaly_tag_uncertainty": 0.25}),
+    "projects alone": ({"project_id": 1}, {"project_id": 2}),
+}
+
+_BULK_COUNT = 200
+# More than the restore reads at a time.
+_BULK_COUNTS = {"tags": 1000}
+_BULK_FIRST_COVER = 1001
+
+
+@pytest.fixture(scope="module")
+def bulk_library(tmp_path_factory):
+    """A library for the bulk restores, which never commit what they write."""
+    engine = create_configured_engine(tmp_path_factory.mktemp("bulk") / "vault.db")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        for number in (1, 2):
+            session.add(Project(id=number, name=f"project {number}"))
+            session.add(Character(id=number, name=f"person {number}"))
+            session.add(PictureSet(id=number, name=f"set {number}"))
+        session.add(PictureSet(id=3, name="smart", smart={"filter": "tag=x"}))
+        covers = range(_BULK_FIRST_COVER, _BULK_FIRST_COVER + _BULK_COUNT)
+        session.add_all(PictureStack(id=pid) for pid in covers)
+        session.flush()
+        for pid in covers:
+            session.add(Picture(id=pid, stack_id=pid, stack_position=0))
+            sibling = pid + _BULK_COUNT
+            session.add(Picture(id=sibling, stack_id=pid, stack_position=1))
+        others = range(1, max(_BULK_COUNTS.values()) + 1)
+        session.add_all(Picture(id=pid, project_id=1) for pid in others)
+        session.flush()
+        for pid in others:
+            session.add(PictureProjectMember(picture_id=pid, project_id=1))
+            session.add(Face(id=pid, picture_id=pid, frame_index=0, face_index=0))
+            session.add(
+                TagPrediction(
+                    picture_id=pid,
+                    tag="noise",
+                    confidence=0.75,
+                    model_version="v43",
+                    predicted_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+                )
+            )
+        session.commit()
+    yield engine
+    engine.dispose()
+
+
+@pytest.mark.parametrize("change", _BULK_CHANGES)
+def test_restoring_more_pictures_takes_no_more_statements(bulk_library, change):
+    """Undo and redo read and save the pictures of a bulk change in batches."""
+    first = _BULK_FIRST_COVER if change == "covers to the scrapheap" else 1
+    count = _BULK_COUNTS.get(change, _BULK_COUNT)
+    derived = _BULK_DERIVED.get(change, ({}, {}))
+    counts = {}
+    with Session(bulk_library) as session:
+        _attach_session_hooks(session)
+        for size in (20, count):
+            ids = list(range(first, first + size))
+            before, after = {}, {}
+            for pid in ids:
+                before[str(pid)], after[str(pid)] = _BULK_CHANGES[change](pid)
+            operation = Operation(
+                op_type="bulk",
+                target_type="picture",
+                target_ids=json.dumps(ids),
+                before_state=json.dumps(before),
+                after_state=json.dumps(after),
+            )
+            operation_log_service.apply_state_in_session(session, after)
+            for direction in ("undo", "redo"):
+                statements = []
+
+                def _count(_conn, _cursor, statement, *_rest):
+                    # SQLAlchemy inserts these rows one by one to read their ids.
+                    if not statement.startswith(
+                        ("INSERT INTO tag ", "INSERT INTO tag_prediction ")
+                    ):
+                        statements.append(statement)
+
+                event.listen(bulk_library, "before_cursor_execute", _count)
+                try:
+                    operation_log_service._restore(
+                        session, [operation], to_before=direction == "undo"
+                    )
+                    session.flush()
+                finally:
+                    event.remove(bulk_library, "before_cursor_execute", _count)
+                counts[direction, size] = len(statements)
+
+                found = operation_log_service.capture_state_in_session(session, ids)
+                for pid, facets in (before if direction == "undo" else after).items():
+                    facets.get("stack", {}).pop("resequence", None)
+                    assert {facet: found[pid][facet] for facet in facets} == facets
+                columns = derived[0 if direction == "undo" else 1]
+                for pid in ids:
+                    picture = session.get(Picture, pid)
+                    assert {name: getattr(picture, name) for name in columns} == columns
+
+    allowed = {"undo": count / 10, "redo": count / 10}
+    if change == "stacks of two":
+        # Each stack an undo empties is checked and deleted on its own.
+        allowed["undo"] += 4 * (count - 20) / 2
+    for direction, most in allowed.items():
+        growth = counts[direction, count] - counts[direction, 20]
+        assert growth < most, counts
+
+
+def test_a_rebuilt_stack_is_led_by_a_live_picture(bulk_library):
+    """A sibling deleted since does not lead, whatever position was recorded."""
+    cover, sibling = _BULK_FIRST_COVER, _BULK_FIRST_COVER + _BULK_COUNT
+    stack = {"id": cover, "name": None, "position": 1, "resequence": [cover]}
+    with Session(bulk_library) as session:
+        session.get(Picture, sibling).deleted = True
+        operation_log_service.apply_state_in_session(
+            session, {str(cover): {"stack": stack}}
+        )
+        assert session.get(Picture, cover).stack_position == 0
+        assert session.get(Picture, sibling).stack_position == 1

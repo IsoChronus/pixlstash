@@ -6,6 +6,8 @@ In-memory DB. The API, undo and authz sides are in ``test_operation_log.py`` and
 
 from datetime import datetime, timezone
 
+import pytest
+
 from pixlstash.db_models import Picture, PictureSet, PictureSetMember, Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.services.bulk_tag_remove_service import (
@@ -13,6 +15,7 @@ from pixlstash.services.bulk_tag_remove_service import (
     remove_tag_in_session,
     summarise_tags,
 )
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 
 
@@ -209,3 +212,50 @@ def test_adding_a_penalised_tag_records_a_pos_and_recomputes_the_uncertainty():
         # Applied and predicted at 0.9: the disagreement is 1 - 0.9.
         assert pic.anomaly_tag_uncertainty == 1 - 0.9
         assert pic.smart_score is None
+
+
+def test_each_pictures_uncertainty_counts_only_its_own_tags():
+    with _session() as s:
+        noisy = _add(s, 1, ["noise"])
+        clean = _add(s, 2, [])
+        for pid in (noisy, clean):
+            _predict(s, pid, "malformed hand", 0.9)
+            _predict(s, pid, "noise", 0.75)
+        s.commit()
+
+        add_tag_in_session(s, [noisy, clean], "malformed hand")
+        s.commit()
+
+        assert s.get(Picture, noisy).anomaly_tag_uncertainty == 0.25
+        assert s.get(Picture, clean).anomaly_tag_uncertainty == 0.75
+
+
+@pytest.mark.parametrize("change", [add_tag_in_session, remove_tag_in_session])
+def test_a_penalised_tag_on_more_pictures_takes_no_more_statements(change):
+    adds = change is add_tag_in_session
+    counts = {}
+    for size in (20, 200):
+        with _session() as s:
+            ids = [_add(s, n, [] if adds else ["malformed hand"]) for n in range(size)]
+            confidences = {pid: pid / 1000 for pid in ids}
+            for pid, confidence in confidences.items():
+                _predict(s, pid, "malformed hand", confidence)
+            s.commit()
+            statements = []
+
+            def _count(_conn, _cursor, statement, *_rest):
+                # SQLAlchemy inserts tag rows one by one to read their ids.
+                if not statement.startswith("INSERT INTO tag "):
+                    statements.append(statement)
+
+            event.listen(s.get_bind(), "before_cursor_execute", _count)
+            touched, _ = change(s, ids, "malformed hand")
+            s.commit()
+            counts[size] = len(statements)
+
+            assert touched == ids
+            for pid, confidence in confidences.items():
+                uncertainty = s.get(Picture, pid).anomaly_tag_uncertainty
+                assert uncertainty == (1 - confidence if adds else confidence)
+
+    assert counts[200] - counts[20] < 20, counts

@@ -55,11 +55,13 @@ import os
 import uuid
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Union
+from functools import cache, partial
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional, Union
 
 from fastapi import HTTPException
 from sqlalchemy import case, func, or_
 from sqlalchemy import event as sa_event
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -89,9 +91,6 @@ from pixlstash.services.layout_move_service import (
     restore_location,
     rollback_applied_moves,
 )
-from pixlstash.services.project_membership_service import (
-    picture_fallback_project_id,
-)
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     enforce_set_not_locked,
@@ -117,8 +116,9 @@ from pixlstash.utils.service.smart_score_invalidation import (
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.tag_prediction_utils import (
-    recompute_anomaly_tag_uncertainty,
+    recompute_anomaly_tag_uncertainties,
 )
+from pixlstash.utils.sql_chunking import chunked
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pixlstash.vault import Vault
@@ -1318,13 +1318,20 @@ def run_recorded_metadata_task(
 # Applying a recorded state (undo / redo)
 # ---------------------------------------------------------------------------
 
+# A restore reads whole batches of pictures and never reads these columns.
+_WITHOUT_EMBEDDINGS = (defer(Picture.text_embedding), defer(Picture.image_embedding))
 
-def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
+
+def _apply_tags(
+    session: Session, picture_id: int, rows: dict[str, Tag], tags, sources=None
+) -> None:
     """Make the picture's tag rows match the recorded tag names.
 
     Args:
         session: Active DB session.
         picture_id: The picture to restore.
+        rows: The picture's tag rows by name. A deleted row is taken out, so
+            :func:`_apply_tag_sources` leaves it deleted.
         tags: The recorded tag names.
         sources: The recorded :data:`FACET_TAG_SOURCES` value of the same side, or
             ``None`` when the operation recorded none. A row put back takes its
@@ -1332,20 +1339,17 @@ def _apply_tags(session: Session, picture_id: int, tags, sources=None) -> None:
             back by an operation recorded before the facet existed.
     """
     wanted = {str(tag) for tag in tags or []}
-    existing = {
-        row.tag: row
-        for row in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all()
-    }
-    for tag, row in existing.items():
+    existing = dict(rows)
+    for tag in existing:
         if tag not in wanted:
-            session.delete(row)
+            session.delete(rows.pop(tag))
     for tag in sorted(wanted - set(existing)):
         source = sources.get(tag) if isinstance(sources, dict) else None
         session.add(Tag(picture_id=picture_id, tag=tag, source=source))
 
 
-def _apply_tag_sources(session: Session, picture_id: int, sources) -> bool:
-    """Write the recorded source back onto each tag row the picture has.
+def _apply_tag_sources(session: Session, rows: dict[str, Tag], sources) -> bool:
+    """Write the recorded source back onto each tag row in *rows*.
 
     The map holds every row that had a source, so a row missing from it gets
     none. A row the map names but the picture no longer has is left to
@@ -1353,7 +1357,7 @@ def _apply_tag_sources(session: Session, picture_id: int, sources) -> bool:
     row changed.
     """
     wrote = False
-    for row in session.exec(select(Tag).where(Tag.picture_id == picture_id)).all():
+    for row in rows.values():
         source = sources.get(row.tag)
         if row.source != source:
             row.source = source
@@ -1362,7 +1366,9 @@ def _apply_tag_sources(session: Session, picture_id: int, sources) -> bool:
     return wrote
 
 
-def _apply_tag_predictions(session: Session, picture_id: int, predictions) -> None:
+def _apply_tag_predictions(
+    session: Session, picture_id: int, existing: dict[str, TagPrediction], predictions
+) -> None:
     """Restore the picture's prediction rows and their human-label ledger.
 
     Two rules keep this from rolling back work the operation never did:
@@ -1383,16 +1389,11 @@ def _apply_tag_predictions(session: Session, picture_id: int, predictions) -> No
     Args:
         session: Pre-opened DB session; the caller commits.
         picture_id: Picture whose prediction rows are being restored.
+        existing: The picture's prediction rows by tag.
         predictions: The recorded ``{tag: {field: value}}`` map for this picture.
     """
     if not isinstance(predictions, dict):
         return
-    existing = {
-        row.tag: row
-        for row in session.exec(
-            select(TagPrediction).where(TagPrediction.picture_id == picture_id)
-        ).all()
-    }
     for tag, fields in predictions.items():
         if not isinstance(fields, dict):
             logger.warning(
@@ -1443,20 +1444,15 @@ def _apply_tag_predictions(session: Session, picture_id: int, predictions) -> No
         )
 
 
-def _alive_ids(session: Session, model, ids: set[int]) -> set[int]:
-    """Return the ids in ``ids`` whose ``model`` row still exists.
+def _alive_ids(session: Session, model) -> set[int]:
+    """Return the id of every ``model`` row (a set, project or person).
 
-    A set, project or person deleted after an operation was recorded is gone
-    from its table, and its member rows went with it. Writing the recorded id
-    back would fail the foreign key, so the undo or redo skips that part, the
-    same way it skips a picture or a face that no longer exists.
+    One deleted after an operation was recorded is gone from its table, and its
+    member rows went with it. Writing the recorded id back would fail the
+    foreign key, so the undo or redo skips that part, the same way it skips a
+    picture or a face that no longer exists.
     """
-    if not ids:
-        return set()
-    return {
-        int(row_id)
-        for row_id in session.exec(select(model.id).where(model.id.in_(ids))).all()
-    }
+    return {int(row_id) for row_id in session.exec(select(model.id)).all()}
 
 
 def _note_skip(
@@ -1495,23 +1491,24 @@ def _skipped_summary(skipped: dict) -> list[dict]:
 
 
 def _apply_sets(
-    session: Session, picture_id: int, set_ids, skipped: Optional[dict] = None
+    session: Session,
+    picture_id: int,
+    rows: dict[int, PictureSetMember],
+    set_ids,
+    alive: set[int],
+    skipped: Optional[dict] = None,
 ) -> bool:
-    """Put back a picture's sets. Returns whether any membership changed."""
+    """Put back a picture's sets. Returns whether any membership changed.
+
+    *rows* holds the picture's rows by set, and is kept in step with what is
+    written here. *alive* is every set that still exists.
+    """
     wanted = {int(sid) for sid in set_ids or []}
-    existing = {
-        int(row.set_id): row
-        for row in session.exec(
-            select(PictureSetMember).where(PictureSetMember.picture_id == picture_id)
-        ).all()
-    }
+    to_add = wanted - rows.keys()
     wrote = False
-    for set_id, row in existing.items():
-        if set_id not in wanted:
-            session.delete(row)
-            wrote = True
-    to_add = wanted - set(existing)
-    alive = _alive_ids(session, PictureSet, to_add)
+    for set_id in rows.keys() - wanted:
+        session.delete(rows.pop(set_id))
+        wrote = True
     for set_id in sorted(to_add):
         if set_id not in alive:
             logger.warning(
@@ -1522,28 +1519,31 @@ def _apply_sets(
             )
             _note_skip(skipped, "set", picture_id, set_id)
             continue
-        session.add(PictureSetMember(set_id=set_id, picture_id=picture_id))
+        rows[set_id] = PictureSetMember(set_id=set_id, picture_id=picture_id)
+        session.add(rows[set_id])
         wrote = True
     return wrote
 
 
-def _smart_mark_in_session(session: Session, set_id: int, picture_id: int) -> str:
-    """A picture's FACET_SMART_SETS mark in one smart set as it is now."""
-    row = session.exec(
-        select(PictureSetMember).where(
-            PictureSetMember.set_id == set_id,
-            PictureSetMember.picture_id == picture_id,
-        )
-    ).first()
-    if row is not None:
-        return SMART_RULE if row.smart_auto else SMART_OWNER
-    picture_set = session.get(PictureSet, set_id)
-    removed = ((picture_set.smart if picture_set else None) or {}).get("removed")
-    return SMART_REMOVED if picture_id in (removed or []) else SMART_OUT
+def _smart_mark(smart_auto: Optional[bool], taken_out: bool) -> str:
+    """A picture's FACET_SMART_SETS mark in one smart set as it is now.
+
+    *smart_auto* is that of the picture's row, ``None`` when it has no row.
+    *taken_out* says whether the set lists the picture under ``removed``.
+    """
+    if smart_auto is not None:
+        return SMART_RULE if smart_auto else SMART_OWNER
+    return SMART_REMOVED if taken_out else SMART_OUT
 
 
 def _apply_smart_sets(
-    session: Session, picture_id: int, marks, skipped: Optional[dict] = None
+    session: Session,
+    picture_id: int,
+    rows: dict[int, PictureSetMember],
+    marks,
+    smart_sets: dict[int, Optional[PictureSet]],
+    hand_edits: dict[int, dict[str, list[int]]],
+    skipped: Optional[dict] = None,
 ) -> bool:
     """Give a picture back who put it in each smart set the marks name.
 
@@ -1552,11 +1552,23 @@ def _apply_smart_sets(
     Runs after :func:`_apply_sets` (FACETS order). It writes the row as well as
     its owner, so a redo of a claim still puts back a row the rule took out
     after the undo.
+
+    Args:
+        session: Pre-opened DB session; the caller commits.
+        picture_id: The picture to restore.
+        rows: The picture's rows by set, as :func:`_apply_sets` left them.
+        marks: The recorded facet value.
+        smart_sets: The sets the state's marks name, by id.
+        hand_edits: Collector, per set, for the arguments of
+            :func:`~pixlstash.services.smart_sets.record_hand_edit`. That call
+            rewrites the set's whole ``removed`` list, so the caller makes one
+            per set.
+        skipped: Collector for :func:`_note_skip`.
     """
     wrote = False
     for key, mark in (marks or {}).items():
         set_id = int(key)
-        picture_set = session.get(PictureSet, set_id)
+        picture_set = smart_sets[set_id]
         if picture_set is None and mark in (SMART_RULE, SMART_OWNER):
             _note_skip(skipped, "set", picture_id, set_id)
         if picture_set is None or not picture_set.smart:
@@ -1568,12 +1580,7 @@ def _apply_smart_sets(
                 mark,
             )
             continue
-        row = session.exec(
-            select(PictureSetMember).where(
-                PictureSetMember.set_id == set_id,
-                PictureSetMember.picture_id == picture_id,
-            )
-        ).first()
+        row = rows.get(set_id)
         if mark in (SMART_RULE, SMART_OWNER):
             if row is None:
                 row = PictureSetMember(set_id=set_id, picture_id=picture_id)
@@ -1581,35 +1588,31 @@ def _apply_smart_sets(
             session.add(row)
         elif row is not None:
             session.delete(row)
-        if mark == SMART_REMOVED:
-            record_hand_edit(picture_set, removed=[picture_id])
-        else:
-            record_hand_edit(picture_set, added=[picture_id])
-        session.add(picture_set)
+        edits = hand_edits.setdefault(set_id, {"added": [], "removed": []})
+        edits["removed" if mark == SMART_REMOVED else "added"].append(picture_id)
         wrote = True
     return wrote
 
 
 def _apply_projects(
-    session: Session, picture_id: int, project_ids, skipped: Optional[dict] = None
+    session: Session,
+    picture_id: int,
+    rows: dict[int, PictureProjectMember],
+    project_ids,
+    alive: set[int],
+    skipped: Optional[dict] = None,
 ) -> bool:
-    """Put back a picture's projects. Returns whether any membership changed."""
+    """Put back a picture's projects. Returns whether any membership changed.
+
+    *rows* holds the picture's rows by project, and is kept in step with what is
+    written here. *alive* is every project that still exists.
+    """
     wanted = {int(pid) for pid in project_ids or []}
-    existing = {
-        int(row.project_id): row
-        for row in session.exec(
-            select(PictureProjectMember).where(
-                PictureProjectMember.picture_id == picture_id
-            )
-        ).all()
-    }
+    to_add = wanted - rows.keys()
     wrote = False
-    for project_id, row in existing.items():
-        if project_id not in wanted:
-            session.delete(row)
-            wrote = True
-    to_add = wanted - set(existing)
-    alive = _alive_ids(session, Project, to_add)
+    for project_id in rows.keys() - wanted:
+        session.delete(rows.pop(project_id))
+        wrote = True
     for project_id in sorted(to_add):
         if project_id not in alive:
             logger.warning(
@@ -1620,29 +1623,30 @@ def _apply_projects(
             )
             _note_skip(skipped, "project", picture_id, project_id)
             continue
-        session.add(PictureProjectMember(picture_id=picture_id, project_id=project_id))
+        rows[project_id] = PictureProjectMember(
+            picture_id=picture_id, project_id=project_id
+        )
+        session.add(rows[project_id])
         wrote = True
     return wrote
 
 
 def _apply_characters(
-    session: Session, picture_id: int, assignments, skipped: Optional[dict] = None
+    session: Session,
+    picture_id: int,
+    faces: dict[int, Face],
+    assignments,
+    alive: set[int],
+    skipped: Optional[dict] = None,
 ) -> bool:
-    """Put back a picture's face assignments. Returns whether any face changed."""
+    """Put back a picture's face assignments. Returns whether any face changed.
+
+    *faces* holds the picture's faces by id. *alive* is every person that still
+    exists.
+    """
     if not isinstance(assignments, dict):
         return False
     wrote = False
-    faces = {
-        int(face.id): face
-        for face in session.exec(
-            select(Face).where(Face.picture_id == picture_id)
-        ).all()
-    }
-    alive = _alive_ids(
-        session,
-        Character,
-        {int(cid) for cid in assignments.values() if cid is not None},
-    )
     for face_id_raw, character_id in assignments.items():
         try:
             face_id = int(face_id_raw)
@@ -1687,10 +1691,27 @@ def _apply_characters(
     return wrote
 
 
+def _present_stack_ids(session: Session, state: dict[str, dict]) -> set[int]:
+    """Return the stacks *state* puts pictures in that still have their row."""
+    wanted = {
+        int(facets[FACET_STACK]["id"])
+        for facets in (state or {}).values()
+        if isinstance((facets or {}).get(FACET_STACK), dict)
+        and facets[FACET_STACK].get("id") is not None
+    }
+    if not wanted:
+        return set()
+    scope = scope_id_subquery(session, wanted, name="_pixlstash_undo_stack_ids")
+    return set(
+        session.exec(select(PictureStack.id).where(PictureStack.id.in_(scope))).all()
+    )
+
+
 def _apply_stack(
     session: Session,
     picture: Picture,
     stack,
+    present_stack_ids: set[int],
     vacated_stack_ids: Optional[set[int]] = None,
 ) -> None:
     """Restore one picture's stack pointer, recreating the stack row if needed.
@@ -1699,6 +1720,8 @@ def _apply_stack(
         session: Pre-opened DB session; the caller commits.
         picture: The picture whose pointer is being restored.
         stack: The recorded facet value, ``{"id", "name", "position"}``.
+        present_stack_ids: The stacks that have their row
+            (:func:`_present_stack_ids`). A recreated stack is added to it.
         vacated_stack_ids: Collector for the ids of stacks this restore moves
             pictures OFF of. Whether such a stack ends up empty cannot be
             decided here - this runs per picture, and a later picture of the
@@ -1711,11 +1734,13 @@ def _apply_stack(
     stack_id = stack.get("id")
     if stack_id is not None:
         stack_id = int(stack_id)
-        if session.get(PictureStack, stack_id) is None:
+        if stack_id not in present_stack_ids:
             # The stack was dissolved by the operation being undone; recreate the
-            # row under its original id so the restored pointer stays valid.
+            # row under its original id so the restored pointer stays valid. The
+            # flush inserts it before it writes the pointer, because
+            # ``Picture.stack`` relates the two.
             session.add(PictureStack(id=stack_id, name=stack.get("name")))
-            session.flush()
+            present_stack_ids.add(stack_id)
     if (
         vacated_stack_ids is not None
         and picture.stack_id is not None
@@ -1763,10 +1788,11 @@ def _resequence_stacks(
     The recorder leaves out siblings an operation only renumbered and names
     their stack under :data:`STACK_RESEQUENCE` (:func:`_slim_stack_renumbers`).
     The members the state wrote go back to their recorded positions, every
-    other member keeps its relative order around them, and
-    ``normalize_stack_positions`` then applies the live-cover rule, as the
-    forward write did. A stack no stored value names is never passed here: it
-    is written back exactly as stored, gaps and unset positions included.
+    other member keeps its relative order around them, and the live members then
+    go before the deleted ones, so the cover is a live one, as
+    ``normalize_stack_positions`` made it in the forward write. A stack no
+    stored value names is never passed here: it is written back exactly as
+    stored, gaps and unset positions included.
 
     Args:
         session: Pre-opened DB session; the caller commits.
@@ -1780,39 +1806,42 @@ def _resequence_stacks(
         return []
     session.flush()
     renumbered: list[int] = []
-    for stack_id in sorted(stack_ids):
-        members = {
-            int(picture.id): picture
-            for picture in session.exec(
-                select(Picture)
-                .where(Picture.stack_id == stack_id)
-                .order_by(
-                    case((Picture.stack_position.is_(None), 1), else_=0),
-                    Picture.stack_position,
-                    Picture.id,
-                )
-            ).all()
-        }
-        written = {
-            picture_id: position
-            for position, picture_id in pinned.get(stack_id, [])
-            if picture_id in members
-        }
-        free = [picture_id for picture_id in members if picture_id not in written]
-        previous = {pid: picture.stack_position for pid, picture in members.items()}
-        order = _stack_order(free, [(pos, pid) for pid, pos in written.items()])
-        for index, picture_id in enumerate(order):
-            picture = members[picture_id]
-            if picture.stack_position != index:
-                picture.stack_position = index
-                session.add(picture)
-        session.flush()
-        normalize_stack_positions(session, stack_id)
-        renumbered.extend(
-            picture_id
-            for picture_id in free
-            if members[picture_id].stack_position != previous[picture_id]
+    for batch in chunked(sorted(stack_ids)):
+        scope = scope_id_subquery(
+            session, batch, name="_pixlstash_resequenced_stack_ids"
         )
+        stacks: dict[int, dict[int, Picture]] = {stack_id: {} for stack_id in batch}
+        for picture in session.exec(
+            select(Picture)
+            .options(*_WITHOUT_EMBEDDINGS)
+            .where(Picture.stack_id.in_(scope))
+            .order_by(
+                case((Picture.stack_position.is_(None), 1), else_=0),
+                Picture.stack_position,
+                Picture.id,
+            )
+        ).all():
+            stacks[int(picture.stack_id)][int(picture.id)] = picture
+        for stack_id, members in stacks.items():
+            written = {
+                picture_id: position
+                for position, picture_id in pinned.get(stack_id, [])
+                if picture_id in members
+            }
+            free = [picture_id for picture_id in members if picture_id not in written]
+            previous = {pid: picture.stack_position for pid, picture in members.items()}
+            order = _stack_order(free, [(pos, pid) for pid, pos in written.items()])
+            order.sort(key=lambda picture_id: members[picture_id].deleted)
+            for index, picture_id in enumerate(order):
+                picture = members[picture_id]
+                if picture.stack_position != index:
+                    picture.stack_position = index
+                    session.add(picture)
+            renumbered.extend(
+                picture_id
+                for picture_id in free
+                if members[picture_id].stack_position != previous[picture_id]
+            )
     return renumbered
 
 
@@ -2286,6 +2315,98 @@ def _label_bearing_ids(state: dict[str, dict]) -> list[int]:
     )
 
 
+# The rows a facet is written to, and the column that tells a picture's apart.
+_FACET_ROWS = {
+    FACET_TAGS: (Tag, "tag"),
+    FACET_TAG_SOURCES: (Tag, "tag"),
+    FACET_TAG_PREDICTIONS: (TagPrediction, "tag"),
+    FACET_SETS: (PictureSetMember, "set_id"),
+    FACET_SMART_SETS: (PictureSetMember, "set_id"),
+    FACET_PROJECTS: (PictureProjectMember, "project_id"),
+    FACET_PROJECT_ID: (PictureProjectMember, "project_id"),
+    FACET_CHARACTERS: (Face, "id"),
+}
+
+
+def _load_targets(
+    session: Session, state: dict[str, dict]
+) -> Iterator[tuple[int, dict, Optional[Picture], dict[type, dict]]]:
+    """Yield the pictures of *state* with the rows its facets are written to.
+
+    They are read a batch at a time, so the number of statements grows with the
+    batches and not with the pictures. Reading a batch flushes what was written
+    to the one before it, which keeps only about two batches in memory.
+
+    Yields:
+        ``(picture_id, facets, picture, rows)``. *picture* is ``None`` when the
+        picture no longer exists. *rows* maps each model the batch's facets need
+        to the picture's rows, by the column :data:`_FACET_ROWS` names.
+    """
+    for batch in chunked(list((state or {}).items())):
+        scope = scope_id_subquery(
+            session,
+            [int(picture_id) for picture_id, _ in batch],
+            name="_pixlstash_undo_batch_ids",
+        )
+        pictures = {
+            int(picture.id): picture
+            for picture in session.exec(
+                select(Picture)
+                .options(*_WITHOUT_EMBEDDINGS)
+                .where(Picture.id.in_(scope))
+            ).all()
+        }
+        loaded: dict[type, dict[int, dict]] = {}
+        for model, key in {
+            _FACET_ROWS[facet]
+            for _, facets in batch
+            for facet in facets or ()
+            if facet in _FACET_ROWS
+        }:
+            loaded[model] = {}
+            for row in session.exec(
+                select(model).where(model.picture_id.in_(scope))
+            ).all():
+                loaded[model].setdefault(int(row.picture_id), {})[getattr(row, key)] = (
+                    row
+                )
+        for picture_id_raw, facets in batch:
+            picture_id = int(picture_id_raw)
+            rows = {
+                model: by_picture.get(picture_id, {})
+                for model, by_picture in loaded.items()
+            }
+            yield picture_id, facets, pictures.get(picture_id), rows
+
+
+def _current_set_rows(
+    session: Session, state: dict[str, dict]
+) -> dict[int, dict[int, bool]]:
+    """Map each picture whose sets *state* restores to its rows as they are now.
+
+    ``{picture_id: {set_id: smart_auto}}``. A picture that no longer exists is
+    left out.
+    """
+    picture_ids = [
+        int(picture_id)
+        for picture_id, facets in (state or {}).items()
+        if {FACET_SETS, FACET_SMART_SETS} & (facets or {}).keys()
+    ]
+    if not picture_ids:
+        return {}
+    scope = scope_id_subquery(session, picture_ids, name="_pixlstash_undo_set_ids")
+    current: dict[int, dict[int, bool]] = {}
+    for picture_id, set_id, smart_auto in session.exec(
+        select(Picture.id, PictureSetMember.set_id, PictureSetMember.smart_auto)
+        .join(PictureSetMember, PictureSetMember.picture_id == Picture.id, isouter=True)
+        .where(Picture.id.in_(scope))
+    ).all():
+        rows = current.setdefault(int(picture_id), {})
+        if set_id is not None:
+            rows[int(set_id)] = smart_auto
+    return current
+
+
 def apply_state_in_session(
     session: Session,
     state: dict[str, dict],
@@ -2386,24 +2507,35 @@ def apply_state_in_session(
     # The picture guard sees only the sets a target is in now: a picture taken
     # out of a set before the set was locked is in none of them.
     changed_set_ids: set[int] = set()
+    smart_sets = {
+        set_id: session.get(PictureSet, set_id)
+        for set_id in {
+            int(key)
+            for facets in (state or {}).values()
+            for key in (facets or {}).get(FACET_SMART_SETS) or {}
+        }
+    }
+    taken_out = {
+        set_id: set(((smart_set and smart_set.smart) or {}).get("removed") or ())
+        for set_id, smart_set in smart_sets.items()
+    }
+    current_rows = _current_set_rows(session, state)
     for picture_id_raw, facets in (state or {}).items():
-        if session.get(Picture, int(picture_id_raw)) is None:
+        picture_id = int(picture_id_raw)
+        current = current_rows.get(picture_id)
+        if current is None:
             continue
-        set_ids = (facets or {}).get(FACET_SETS)
+        set_ids = facets.get(FACET_SETS)
         if set_ids is not None:
-            current = session.exec(
-                select(PictureSetMember.set_id).where(
-                    PictureSetMember.picture_id == int(picture_id_raw)
-                )
-            ).all()
-            changed_set_ids |= {int(sid) for sid in set_ids} ^ {
-                int(sid) for sid in current
-            }
+            changed_set_ids |= {int(sid) for sid in set_ids} ^ current.keys()
         # Who owns a row decides whether the rule may take it out later, so a
         # locked smart set keeps its marks as well as its members.
-        for key, mark in ((facets or {}).get(FACET_SMART_SETS) or {}).items():
-            if mark != _smart_mark_in_session(session, int(key), int(picture_id_raw)):
-                changed_set_ids.add(int(key))
+        for key, mark in (facets.get(FACET_SMART_SETS) or {}).items():
+            set_id = int(key)
+            if mark != _smart_mark(
+                current.get(set_id), picture_id in taken_out[set_id]
+            ):
+                changed_set_ids.add(set_id)
     for set_id in sorted(locked_set_ids(session, changed_set_ids)):
         enforce_set_not_locked(session, session.get(PictureSet, set_id), action)
     # The dispatch loop stays inside this function on purpose: the lock guard
@@ -2413,6 +2545,9 @@ def apply_state_in_session(
     # A restored rating resets smart scores when it moves the scorer's anchor
     # lists, exactly as the forward rating write does (#2875).
     restores_a_rating = any(FACET_SCORE in (f or {}) for f in (state or {}).values())
+    alive_ids = cache(partial(_alive_ids, session))
+    present_stack_ids = _present_stack_ids(session, state)
+    hand_edits: dict[int, dict[str, list[int]]] = {}
     with (
         invalidate_on_anomaly_change(
             session,
@@ -2425,9 +2560,7 @@ def apply_state_in_session(
         if restores_a_rating
         else nullcontext(),
     ):
-        for picture_id_raw, facets in (state or {}).items():
-            picture_id = int(picture_id_raw)
-            picture = session.get(Picture, picture_id)
+        for picture_id, facets, picture, rows in _load_targets(session, state):
             if picture is None:
                 logger.warning(
                     "operation_log: picture %d no longer exists; skipping its part "
@@ -2456,9 +2589,7 @@ def apply_state_in_session(
                     picture.favourite = bool(value)
                     session.add(picture)
                 elif facet == FACET_PROJECT_ID:
-                    if value is not None and not _alive_ids(
-                        session, Project, {int(value)}
-                    ):
+                    if value is not None and int(value) not in alive_ids(Project):
                         logger.warning(
                             "operation_log: project %s no longer exists; picture "
                             "%d falls back to a project it is still in, or none",
@@ -2475,9 +2606,7 @@ def apply_state_in_session(
                 elif facet == FACET_PENDING_CHARACTER_ID:
                     # Deleting a person clears every picture waiting for them,
                     # because the next person created gets the same id.
-                    if value is not None and not _alive_ids(
-                        session, Character, {int(value)}
-                    ):
+                    if value is not None and int(value) not in alive_ids(Character):
                         logger.warning(
                             "operation_log: person %s no longer exists; picture "
                             "%d is not left waiting for them",
@@ -2495,29 +2624,61 @@ def apply_state_in_session(
                         _apply_tags(
                             session,
                             picture_id,
+                            rows[Tag],
                             value,
                             (facets or {}).get(FACET_TAG_SOURCES),
                         )
                         wrote = True
                 elif facet == FACET_TAG_SOURCES:
                     if isinstance(value, dict):
-                        wrote |= _apply_tag_sources(session, picture_id, value)
+                        wrote |= _apply_tag_sources(session, rows[Tag], value)
                 elif facet == FACET_TAG_PREDICTIONS:
                     if value is not None:
-                        _apply_tag_predictions(session, picture_id, value)
+                        _apply_tag_predictions(
+                            session, picture_id, rows[TagPrediction], value
+                        )
                         wrote = True
                 elif facet == FACET_SETS:
                     if value is not None:
-                        wrote |= _apply_sets(session, picture_id, value, skipped)
+                        wrote |= _apply_sets(
+                            session,
+                            picture_id,
+                            rows[PictureSetMember],
+                            value,
+                            alive_ids(PictureSet),
+                            skipped,
+                        )
                 elif facet == FACET_SMART_SETS:
                     if value is not None:
-                        wrote |= _apply_smart_sets(session, picture_id, value, skipped)
+                        wrote |= _apply_smart_sets(
+                            session,
+                            picture_id,
+                            rows[PictureSetMember],
+                            value,
+                            smart_sets,
+                            hand_edits,
+                            skipped,
+                        )
                 elif facet == FACET_PROJECTS:
                     if value is not None:
-                        wrote |= _apply_projects(session, picture_id, value, skipped)
+                        wrote |= _apply_projects(
+                            session,
+                            picture_id,
+                            rows[PictureProjectMember],
+                            value,
+                            alive_ids(Project),
+                            skipped,
+                        )
                 elif facet == FACET_CHARACTERS:
                     if value is not None:
-                        wrote |= _apply_characters(session, picture_id, value, skipped)
+                        wrote |= _apply_characters(
+                            session,
+                            picture_id,
+                            rows[Face],
+                            value,
+                            alive_ids(Character),
+                            skipped,
+                        )
                 elif facet == FACET_STACK:
                     if isinstance(value, dict):
                         wrote = True
@@ -2529,6 +2690,7 @@ def apply_state_in_session(
                             session,
                             picture,
                             value,
+                            present_stack_ids,
                             vacated_stack_ids=vacated_stack_ids,
                         )
                         if picture.stack_id is not None:
@@ -2624,27 +2786,24 @@ def apply_state_in_session(
                 and FACET_PROJECT_ID not in facets
                 and picture.project_id is not None
             ):
-                session.flush()
-                main_project_gone = (
-                    session.get(PictureProjectMember, (picture_id, picture.project_id))
-                    is None
-                )
+                main_project_gone = picture.project_id not in rows[PictureProjectMember]
             if main_project_gone:
-                session.flush()
-                fallback_id = picture_fallback_project_id(session, picture_id)
+                # The rule of `picture_fallback_project_id`, on the loaded rows.
+                fallback_id = min(rows[PictureProjectMember], default=None)
                 wrote |= picture.project_id != fallback_id
                 picture.project_id = fallback_id
                 session.add(picture)
             if wrote and changed is not None:
                 changed.add(picture_id)
             touched.append(picture_id)
+        for set_id, edits in hand_edits.items():
+            record_hand_edit(smart_sets[set_id], **edits)
         if label_ids:
             # Derived data, re-derived from what was just written (never restored
             # from a snapshot). Must run before the context manager exits, so the
             # score invalidation observes the final label state.
             session.flush()
-            for picture_id in label_ids:
-                recompute_anomaly_tag_uncertainty(session, picture_id)
+            recompute_anomaly_tag_uncertainties(session, label_ids)
     # Once per state, so each operation of a batch is rebuilt from the order the
     # one before it left behind.
     written = set(touched)
@@ -3004,15 +3163,24 @@ def _settle_main_projects(
             ).where(PictureProjectMember.picture_id.in_(scope))
         ).all():
             projects[str(int(picture_id))].add(int(project_id))
-    for picture_id, members in projects.items():
-        picture = session.get(Picture, int(picture_id))
-        if picture is None:
-            continue
-        main = kept[picture_id].get(FACET_PROJECT_ID, picture.project_id)
+    if not projects:
+        return
+    alive = _alive_ids(session, Project)
+    scope = scope_id_subquery(
+        session,
+        [int(picture_id) for picture_id in projects],
+        name="_pixlstash_settled_project_ids",
+    )
+    for row_id, current in session.exec(
+        select(Picture.id, Picture.project_id).where(Picture.id.in_(scope))
+    ).all():
+        picture_id = str(int(row_id))
+        members = projects[picture_id]
+        main = kept[picture_id].get(FACET_PROJECT_ID, current)
         if main in members:
             continue
         # A deleted one stays: writing it reports the skip and falls back.
-        if main is not None and not _alive_ids(session, Project, {int(main)}):
+        if main is not None and int(main) not in alive:
             continue
         kept[picture_id][FACET_PROJECT_ID] = min(members, default=None)
 

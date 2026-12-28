@@ -1,3 +1,7 @@
+from collections import defaultdict
+from typing import Iterable
+
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 
 from pixlstash.db_models.picture import Picture
@@ -11,6 +15,7 @@ from pixlstash.db_models.tag_prediction import (
     PLUGIN_VERSION_SEPARATOR,
     TagPrediction,
 )
+from pixlstash.utils.sql_chunking import chunked
 
 PENALISED_TAG_SET = {t.strip().lower() for t in DEFAULT_SMART_SCORE_PENALIZED_TAGS}
 
@@ -36,42 +41,52 @@ def recompute_anomaly_tag_uncertainty(session: Session, picture_id: int) -> None
     Call this **after** any ``session.flush()`` that modifies ``Tag`` rows, and
     **before** ``session.commit()``, so the read sees the latest state.
     """
-    # Built-in tagger rows only (see
-    # :func:`~pixlstash.db_models.tag_prediction.feeds_anomaly_score`): raw
-    # confidences are not comparable across models, so letting a tagger
-    # plugin's rows in here would move the smart score with no user action.
-    predictions = session.exec(
-        select(TagPrediction.tag, TagPrediction.confidence).where(
-            TagPrediction.picture_id == picture_id,
-            ~TagPrediction.model_version.contains(PLUGIN_VERSION_SEPARATOR),
-        )
-    ).all()
+    recompute_anomaly_tag_uncertainties(session, [picture_id])
 
-    applied_tags = {
-        row
-        for row in session.exec(
-            select(Tag.tag).where(
-                Tag.picture_id == picture_id,
-                Tag.tag.is_not(None),
-                ~Tag.tag.like(
-                    TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                ),
+
+def recompute_anomaly_tag_uncertainties(
+    session: Session, picture_ids: Iterable[int]
+) -> None:
+    """:func:`recompute_anomaly_tag_uncertainty` for many pictures, in batches."""
+    for batch in chunked(sorted(set(picture_ids))):
+        # Built-in tagger rows only (see
+        # :func:`~pixlstash.db_models.tag_prediction.feeds_anomaly_score`): raw
+        # confidences are not comparable across models, so letting a tagger
+        # plugin's rows in here would move the smart score with no user action.
+        predictions = session.exec(
+            select(
+                TagPrediction.picture_id, TagPrediction.tag, TagPrediction.confidence
+            ).where(
+                TagPrediction.picture_id.in_(batch),
+                ~TagPrediction.model_version.contains(PLUGIN_VERSION_SEPARATOR),
             )
         ).all()
-        if row is not None
-    }
 
-    scores: list[float] = []
-    for tag, confidence in predictions:
-        if tag is None or tag.strip().lower() not in PENALISED_TAG_SET:
-            continue
-        if tag in applied_tags:
-            scores.append(1.0 - float(confidence))
-        else:
-            scores.append(float(confidence))
+        applied_tags = {
+            (picture_id, tag)
+            for picture_id, tag in session.exec(
+                select(Tag.picture_id, Tag.tag).where(
+                    Tag.picture_id.in_(batch),
+                    Tag.tag.is_not(None),
+                    ~Tag.tag.like(
+                        TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                    ),
+                )
+            ).all()
+        }
 
-    anomaly_uncertainty = max(scores) if scores else 0.0
+        scores: dict[int, list[float]] = defaultdict(list)
+        for picture_id, tag, confidence in predictions:
+            if tag is None or tag.strip().lower() not in PENALISED_TAG_SET:
+                continue
+            if (picture_id, tag) in applied_tags:
+                scores[picture_id].append(1.0 - float(confidence))
+            else:
+                scores[picture_id].append(float(confidence))
 
-    pic = session.get(Picture, picture_id)
-    if pic is not None:
-        pic.anomaly_tag_uncertainty = anomaly_uncertainty
+        for pic in session.exec(
+            select(Picture)
+            .options(defer(Picture.text_embedding), defer(Picture.image_embedding))
+            .where(Picture.id.in_(batch))
+        ).all():
+            pic.anomaly_tag_uncertainty = max(scores[pic.id], default=0.0)
