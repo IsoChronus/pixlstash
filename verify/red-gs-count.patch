@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -1537,7 +1537,7 @@
+           for (let i = 0; i < Math.min(end, grid.length); i++) {
+             const row = toRaw(grid[i]);
+             if (ghosts.has(getPictureId(row?.id))) continue;
+-            const stackId = foldsStacks ? getPictureStackId(row) : null;
++            const stackId = null;
+             if (stackId !== null) {
+               if (stacks.has(stackId)) continue;
+               stacks.add(stackId);
