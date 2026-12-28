@@ -562,6 +562,144 @@ describe("useGridFetch streaming path", () => {
   });
 });
 
+describe("useGridFetch: the first page goes out beside the count", () => {
+  const PICS = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  const unhandled = [];
+  const recordUnhandled = (reason) => unhandled.push(String(reason));
+
+  beforeEach(() => {
+    getPictureCount.mockReset();
+    streamPictures.mockReset();
+    unhandled.length = 0;
+    process.on("unhandledRejection", recordUnhandled);
+  });
+  afterEach(() => {
+    process.off("unhandledRejection", recordUnhandled);
+  });
+
+  // Runs what an answer set off, up to the next wait for the server.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  // Starts a load whose two answers the test gives, so either can come first.
+  async function startHeldLoad(prepare = () => {}) {
+    const held = {};
+    const hold = (name) => () =>
+      new Promise((resolve, reject) => {
+        held[name] = { resolve, reject };
+      });
+    getPictureCount.mockImplementationOnce(hold("count"));
+    streamPictures.mockImplementationOnce(hold("page"));
+    const harness = makeHarness();
+    prepare();
+    const load = harness.grid.fetchAllGridImages({ force: true });
+    await settle();
+    return { ...harness, held, load };
+  }
+
+  const gridIds = (refs) => refs.allGridImages.value.map((row) => row.id);
+
+  it.each([
+    // The grid has its full height at once, and keeps it.
+    ["the count", "count", "page", { ready: true, ids: [null, null, null] }],
+    // Still loading: no empty view, and no grid that would grow later.
+    ["the first page", "page", "count", { ready: false, ids: [] }],
+  ])(
+    "asks for both at once, and fills the same grid when %s answers first",
+    async (_case, first, second, between) => {
+      const answers = { count: { count: 3 }, page: { pictures: PICS } };
+      const { grid, refs, held, load } = await startHeldLoad();
+      expect(Object.keys(held).sort()).toEqual(["count", "page"]);
+
+      held[first].resolve(answers[first]);
+      await settle();
+      expect({ ready: grid.gridReady.value, ids: gridIds(refs) }).toEqual(
+        between,
+      );
+
+      held[second].resolve(answers[second]);
+      expect((await load).success).toBe(true);
+      expect(gridIds(refs)).toEqual([1, 2, 3]);
+      expect(streamPictures).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("fails the load with the count's error, whatever the first page answers", async () => {
+    const { grid, refs, held, load } = await startHeldLoad();
+
+    held.count.reject(new Error("count failed"));
+    const outcome = await load;
+    held.page?.reject(new Error("page failed"));
+    await settle();
+
+    expect(outcome.success).toBe(false);
+    expect(grid.imagesError.value).toBe("count failed");
+    expect(gridIds(refs)).toEqual([]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it("shows an empty view as empty, whatever the first page answers", async () => {
+    const { grid, refs, held, load } = await startHeldLoad();
+
+    held.page?.reject(new Error("page failed"));
+    await settle();
+    held.count.resolve({ count: 0 });
+    const outcome = await load;
+
+    expect(outcome.success).toBe(true);
+    expect(grid.imagesError.value).toBe(null);
+    expect(gridIds(refs)).toEqual([]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it("keeps the next view's rows when the count of the view left answers last", async () => {
+    const { grid, refs, held, load } = await startHeldLoad();
+    held.page?.resolve({ pictures: PICS });
+    await settle();
+
+    getPictureCount.mockReset().mockResolvedValue({ count: 2 });
+    streamPictures
+      .mockReset()
+      .mockResolvedValue({ pictures: [{ id: 101 }, { id: 102 }] });
+    useFilterStore().favouriteOnlyFilter = true;
+    await grid.fetchAllGridImages({ force: true });
+    held.count.resolve({ count: 3 });
+    await load;
+
+    expect(gridIds(refs)).toEqual([101, 102]);
+  });
+
+  it("keeps to the count when the first page brings a picture more", async () => {
+    const { refs, held, load } = await startHeldLoad();
+
+    held.count.resolve({ count: 2 });
+    await settle();
+    held.page.resolve({ pictures: PICS });
+    await load;
+
+    expect(gridIds(refs)).toEqual([1, 2]);
+  });
+
+  it("asks for a Likeness cluster's first page only once its count is in", async () => {
+    const { refs, held, load } = await startHeldLoad(() => {
+      useSelectionStore().selectedCharacter = 7;
+      useFilterStore().faceClusterFilter = {
+        cluster: 2,
+        strictness: "strict",
+        threshold: 0.55,
+        label: "cluster 2 · strict",
+      };
+    });
+    expect(Object.keys(held)).toEqual(["count"]);
+
+    held.count.resolve({ count: 3 });
+    await settle();
+    held.page.resolve({ pictures: PICS });
+    await load;
+
+    expect(gridIds(refs)).toEqual([1, 2, 3]);
+  });
+});
+
 describe("useGridFetch: a load the next one overtook", () => {
   beforeEach(() => {
     getPictureCount.mockReset();
@@ -581,7 +719,8 @@ describe("useGridFetch: a load the next one overtook", () => {
       const { grid, refs } = makeHarness();
 
       const first = grid.fetchAllGridImages({ force: true });
-      await vi.waitFor(() => expect(streamPictures).toHaveBeenCalledTimes(1));
+      // The placeholders are up: the count is in, the first page still out.
+      await vi.waitFor(() => expect(refs.allGridImages.value).toHaveLength(2));
       useFilterStore().favouriteOnlyFilter = true;
       await grid.fetchAllGridImages({ force: true });
       answerFirst({ pictures: [{ id: 1 }, { id: 2 }] });

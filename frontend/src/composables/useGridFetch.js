@@ -1022,10 +1022,10 @@ export function useGridFetch(
             completeSmartScoreProgress(loadId, 0, false);
           return;
         }
-        // Streaming: COUNT(*) → placeholder grid → parallel first/last batches → background fill.
-        //   1. Fast SELECT COUNT(*) → total
+        // Streaming: COUNT(*) + first batch → placeholder grid → last batch → background fill.
+        //   1. Fast SELECT COUNT(*) → total, in parallel with the first batch (visible area)
         //   2. Pre-build placeholder grid so END key works before streaming starts
-        //   3. First batch (visible area) + last batch (END cells) in parallel
+        //   3. Fill in the first batch, with the last batch (END cells) on its way
         //   4. Background stream fills the middle at BG_BATCH rows per request
         const _charIds = normalizedSelectedCharacterIds.value;
         const _selChar = selectionStore.selectedCharacter;
@@ -1362,6 +1362,24 @@ export function useGridFetch(
           return written;
         };
 
+        // The first batch needs nothing from the count, so both go out together.
+        // Under a Likeness cluster it follows the count: the server keeps the
+        // cluster the count worked out, and two requests at once would each work
+        // it out. The side `.catch` keeps a failed batch from becoming an
+        // unhandled rejection if the count ends the load (stale requestId, failed
+        // count, empty view) before the await below, which still throws.
+        const requestFirstBatch = () =>
+          timeRequest(
+            streamPictures(streamQuery, {
+              offset: 0,
+              batchLimit: FIRST_BATCH,
+            }),
+          );
+        const earlyFirstReq = _charP.has("face_cluster")
+          ? null
+          : requestFirstBatch();
+        earlyFirstReq?.catch(() => {});
+
         // 1. Fast total count - single indexed SQL query.
         const countStartedAt = getNowMs();
         const countBody = await getPictureCount(
@@ -1453,18 +1471,13 @@ export function useGridFetch(
           ? potentialLastBatchStart
           : total;
 
-        // Kick off the first batch and the optional tail batch concurrently, but
+        // Kick off the optional tail batch beside the first batch, but
         // do NOT block visible-thumbnail loading on the tail (which fills
         // off-screen end-of-grid cells and is often the slower of the two).
         // Await the first batch alone, splice it and request its thumbnails, then
         // await the tail. Both requests are already in flight, so the tail is not
         // delayed by this ordering.
-        const firstReqPromise = timeRequest(
-          streamPictures(streamQuery, {
-            offset: 0,
-            batchLimit: FIRST_BATCH,
-          }),
-        );
+        const firstReqPromise = earlyFirstReq ?? requestFirstBatch();
         // Tail batch: for collections where the gap exceeds TAIL_THRESHOLD.
         // The side `.catch` keeps it from becoming an unhandled rejection if we
         // bail out (stale requestId, failed first batch) before awaiting it
