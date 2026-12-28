@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/face_model_refresh_task.py
++++ b/pixlstash/tasks/face_model_refresh_task.py
+@@ -397,7 +397,7 @@
+                     self._insightface_app, images, det_thresh=self._det_thresh
+                 )
+             except Exception as exc:
+-                if is_vram_oom(exc) or is_device_error(exc):
++                if is_vram_oom(exc):
+                     # Fail the task, so the runner retries a full card and the
+                     # finder pauses after a failing one. Ending normally would
+                     # offer the same pictures again at once.

@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/face_extraction_task.py
++++ b/pixlstash/tasks/face_extraction_task.py
+@@ -595,7 +595,7 @@
+                 for idx, res in zip(safe_indices, batch_results):
+                     results[idx] = res
+             except Exception as exc:
+-                if is_vram_oom(exc) or is_device_error(exc):
++                if is_vram_oom(exc):
+                     # Never "no faces". Inside FaceExtractionTask this result
+                     # becomes a sentinel row per picture, and sentinels are
+                     # never re-scanned - so a full card (another process
