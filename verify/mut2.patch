@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -512,7 +512,7 @@
+             stmt = stmt.where(Character.id != exclude_char_id)
+         if session.exec(stmt).first():
+             raise HTTPException(
+-                status_code=409,
++                status_code=400,
+                 detail=f"A character named '{name}' already exists in this project.",
+             )
+ 

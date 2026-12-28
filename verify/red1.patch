@@ -1,0 +1,12 @@
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -1012,8 +1012,7 @@
+                     status_code=400,
+                     detail="thumbnail_picture_id must be a picture id or null",
+                 )
+-        return await run_in_threadpool(
+-            _finish_patch_character,
++        return _finish_patch_character(
+             id,
+             data,
+             name,

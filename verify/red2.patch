@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_import.py
++++ b/pixlstash/routes/pictures/_import.py
+@@ -532,7 +532,7 @@
+         # a ComfyUI graph stores the project as "<name> #<id>", so a replayed
+         # workflow carries whatever id was current when it was authored.
+         # On a worker thread, because it waits for the writer.
+-        await run_in_threadpool(_validate_association_targets, None, None, project_id)
++        _validate_association_targets(None, None, project_id)
+ 
+         dest_folder = server.vault.image_root
+         logger.debug("Importing pictures to folder: " + str(dest_folder))

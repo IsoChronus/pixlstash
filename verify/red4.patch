@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_import.py
++++ b/pixlstash/routes/pictures/_import.py
+@@ -679,7 +679,7 @@
+         # Caption files are read only while the library's tags switch is on
+         # (Settings, Libraries, Caption files): a ComfyUI save node writes its
+         # prompt to a ``.txt`` beside the picture, and that is not a caption.
+-        caption_plan = await run_in_threadpool(caption_read_plan, server.vault.db)
++        caption_plan = caption_read_plan(server.vault.db)
+         sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
+         if sidecar_text_by_key and not caption_plan.reads_tags:
+             logger.info(
