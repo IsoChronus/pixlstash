@@ -50,6 +50,34 @@ class MissingTextEmbeddingFinder(SimpleMissingFinder, BaseDeferringFinder):
     def _batch_size(self) -> int:
         return self.EMBEDDING_BATCH_SIZE
 
+    @staticmethod
+    def ready_filter(tagger_settings: dict | None) -> tuple:
+        """The pictures whose text is complete, as WHERE terms. The Tasks tab
+        counts with these too, or its row waits on rows never picked up.
+
+        Per-row stage dependencies, in place of a barrier on the whole tag and
+        description stages: wait for THIS picture's tags and description. A
+        stage that is switched off never delivers, so it is not waited for --
+        decided exactly the way MissingTagFinder / MissingDescriptionFinder
+        decide whether to run at all (no settings means the tagger is off and
+        Florence-2 captioning is on).
+        """
+        terms = []
+        if (tagger_settings or {}).get("active_tag_plugin"):
+            pending_tags = Tag.tag.like(
+                TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+            )
+            terms.append(~Picture.tags.any(pending_tags))
+        if tagger_settings is None or tagger_settings.get("active_description_plugin"):
+            terms += [
+                Picture.description.is_not(None),
+                ~Picture.description.like(
+                    DESCRIPTION_SENTINEL_LIKE_PATTERN,
+                    escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
+                ),
+            ]
+        return tuple(terms)
+
     def _fetch_candidates(self, session: Session, limit: int):
         query = select(Picture)
         query = query.options(
@@ -61,28 +89,11 @@ class MissingTextEmbeddingFinder(SimpleMissingFinder, BaseDeferringFinder):
                 Character.description,
             ),
         )
-        # Served by ix_picture_text_embedding_missing; the rest are filters.
-        query = query.where(Picture.text_embedding.is_(None))
-        # Per-row stage dependencies, in place of a barrier on the whole tag
-        # and description stages: wait for THIS picture's tags and description.
-        # A stage that is switched off never delivers, so it is not waited for
-        # -- decided exactly the way MissingTagFinder / MissingDescriptionFinder
-        # decide whether to run at all (``tagger_settings`` absent means the
-        # tagger is off and Florence-2 captioning is on).
         settings = getattr(self._engine_getter(), "tagger_settings", None)
-        if (settings or {}).get("active_tag_plugin"):
-            pending_tags = Tag.tag.like(
-                TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-            )
-            query = query.where(~Picture.tags.any(pending_tags))
-        if settings is None or settings.get("active_description_plugin"):
-            query = query.where(
-                Picture.description.is_not(None),
-                ~Picture.description.like(
-                    DESCRIPTION_SENTINEL_LIKE_PATTERN,
-                    escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
-                ),
-            )
+        # Served by ix_picture_text_embedding_missing; the rest are filters.
+        query = query.where(
+            Picture.text_embedding.is_(None), *self.ready_filter(settings)
+        )
         # A held picture (an unplugged drive) must not fill the window ahead
         # of ones that can be embedded now.
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
