@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/image_processing/ffmpeg_utils.py
++++ b/pixlstash/utils/image_processing/ffmpeg_utils.py
+@@ -588,7 +588,7 @@
+     cap.release()
+     if not grabbed:
+         raise RuntimeError("OpenCV could not read the first frame")
+-    return start - first
++    return start
+ 
+ 
+ def tone_mapped_stills(
