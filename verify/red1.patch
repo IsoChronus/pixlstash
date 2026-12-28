@@ -1,0 +1,13 @@
+diff --git a/pixlstash/vault.py b/pixlstash/vault.py
+index 8bb34c2f7..281f15df3 100644
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -4271,7 +4271,7 @@ class Vault:
+             return []
+         if self._work_planner is not None:
+             self._yield_holds.add(lease.id)
+-            self._work_planner.hold(lease.id, None, gpu_only=True)
++            self._work_planner.hold(lease.id, None)
+             if lease.state.value != "waiting":
+                 # Granted or withdrawn while the hold was being taken: nothing
+                 # needs the room any more, so no GPU work is stopped. Released
