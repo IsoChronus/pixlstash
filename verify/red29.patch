@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/image_embedding_task.py
++++ b/pixlstash/tasks/image_embedding_task.py
+@@ -322,7 +322,7 @@
+                 missing_embedding,
+                 Picture.aesthetic_score.is_(None),
+             )
+-        stmt = select(func.count()).select_from(Picture).where(condition)
++        stmt = select(func.count()).select_from(Picture).where(condition, Picture.deleted.is_(False))
+         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+         result = session.exec(stmt).one()
+         if isinstance(result, tuple):

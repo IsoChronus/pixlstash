@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/missing_face_model_refresh_finder.py
++++ b/pixlstash/tasks/missing_face_model_refresh_finder.py
+@@ -129,7 +129,7 @@
+             )
+             .distinct()
+         )
+-        return (Picture.id.in_(stale_face_subq), Picture.deleted.is_(False))
++        return (Picture.id.in_(stale_face_subq),)
+ 
+     @staticmethod
+     def _fetch_stale_pack_pictures(

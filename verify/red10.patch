@@ -1,0 +1,10 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -2444,7 +2444,6 @@
+             for facet, value in (facets or {}).items():
+                 if facet == FACET_DESCRIPTION:
+                     wrote |= picture.description != value
+-                    picture.description = value
+                     session.add(picture)
+                 elif facet == FACET_SCORE:
+                     score = int(value) if value is not None else None

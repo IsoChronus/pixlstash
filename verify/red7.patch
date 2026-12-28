@@ -1,0 +1,10 @@
+--- a/pixlstash/routes/pictures/_crud.py
++++ b/pixlstash/routes/pictures/_crud.py
+@@ -1499,7 +1499,6 @@
+                 key == "description"
+                 and value is None
+                 and pic.deleted
+-                and server.vault.captions_switched_on()
+             ):
+                 # Background captioning takes a Scrapheap picture only on a
+                 # stored request.

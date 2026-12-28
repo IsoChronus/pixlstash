@@ -1,0 +1,10 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -3676,6 +3676,7 @@
+                     ),
+                 ),
+                 ~Picture.id.in_(locked_picture_id_subquery()),
++                Picture.deleted.is_(False),
+             )
+         )
+         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)

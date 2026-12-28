@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -828,7 +828,7 @@
+         for stack_id in affected_stack_ids:
+             normalize_stack_positions(session, stack_id)
+         session.flush()
+-        return [int(pic.id) for pic in pics]
++        return []
+ 
+     def scrapheaped_targets(session: Session):
+         # The targets are not knowable from the arguments: ``None`` means "the

@@ -1,0 +1,10 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -813,7 +813,6 @@
+         pics = session.exec(query).all()
+         affected_stack_ids: set[int] = set()
+         for pic in pics:
+-            pic.deleted = False
+             # Leaving a stale deleted_at on a live picture would let any future
+             # reader mistake it for a scrapheap deadline. The stamp describes
+             # the CURRENT stay in the scrapheap only; a re-delete writes a

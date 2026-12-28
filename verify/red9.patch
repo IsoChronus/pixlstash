@@ -1,0 +1,11 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -2390,7 +2390,7 @@
+     def captions_switched_on(self) -> bool:
+         """Whether a captioner is active, as one is until settings are stored."""
+         settings = self._tagger_settings
+-        return settings is None or bool(settings.get("active_description_plugin"))
++        return settings is not None and bool(settings.get("active_description_plugin"))
+ 
+     def reset_description_interactive(
+         self,

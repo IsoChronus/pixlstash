@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/missing_description_finder.py
++++ b/pixlstash/tasks/missing_description_finder.py
+@@ -210,7 +210,7 @@
+             pending.append(
+                 and_(Picture.description.is_(None), Picture.deleted.is_(False))
+             )
+-        stmt = select(Picture).where(or_(*pending), not_locked)
++        stmt = select(Picture).where(or_(*pending), not_locked, Picture.deleted.is_(False))
+         # A held picture (an unplugged drive) cannot be captioned until it is
+         # back, so it must not fill the window ahead of ones that can.
+         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)

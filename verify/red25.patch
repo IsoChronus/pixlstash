@@ -1,0 +1,10 @@
+--- a/pixlstash/tasks/base_task_finder.py
++++ b/pixlstash/tasks/base_task_finder.py
+@@ -104,7 +104,6 @@
+                     if selected and pixels + size > pixel_budget:
+                         break
+                     pixels += size
+-                self._claimed_picture_ids.add(picture_id)
+                 selected.append(picture)
+                 if len(selected) >= batch_limit:
+                     break

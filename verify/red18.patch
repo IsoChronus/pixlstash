@@ -1,0 +1,10 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -3770,7 +3770,6 @@
+             .select_from(Picture)
+             .where(Picture.description.is_not(None))
+             .where(Picture.text_embedding.is_(None))
+-            .where(Picture.deleted.is_not(True))
+         )
+         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+         result = session.exec(stmt).one()

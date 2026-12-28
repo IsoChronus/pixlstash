@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/image_embedding_task.py
++++ b/pixlstash/tasks/image_embedding_task.py
+@@ -361,7 +361,7 @@
+         # (id, file_path) pairs.
+         stmt = select(
+             Picture.id, Picture.file_path, Picture.width, Picture.height
+-        ).where(condition)
++        ).where(condition, Picture.deleted.is_(False))
+         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+         stmt = stmt.limit(int(limit or cls.BATCH_SIZE))
+         return session.exec(stmt).all()

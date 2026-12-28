@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_crud.py
++++ b/pixlstash/routes/pictures/_crud.py
+@@ -1507,7 +1507,7 @@
+             # A field that already holds its value is not written, with or
+             # without a base: the change has already been made (RFC 9110
+             # §13.1.1), so a lock does not refuse it and nothing is announced.
+-            if getattr(pic, key) != value:
++            if getattr(pic, key) != value or key == "description":
+                 updated_fields[key] = value
+                 updated = True
+ 

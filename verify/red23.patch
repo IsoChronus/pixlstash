@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/missing_description_finder.py
++++ b/pixlstash/tasks/missing_description_finder.py
+@@ -208,7 +208,7 @@
+         if active_plugin not in waiting:
+             # In the Scrapheap only a stored request gets a caption.
+             pending.append(
+-                and_(Picture.description.is_(None), Picture.deleted.is_(False))
++                Picture.description.is_not(None)
+             )
+         stmt = select(Picture).where(or_(*pending), not_locked)
+         # A held picture (an unplugged drive) cannot be captioned until it is

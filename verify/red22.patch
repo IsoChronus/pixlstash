@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/base_task_finder.py
++++ b/pixlstash/tasks/base_task_finder.py
+@@ -147,7 +147,7 @@
+             return
+         with self._claim_lock:
+             for picture_id in picture_ids:
+-                self._claimed_picture_ids.discard(picture_id)
++                pass
+ 
+ 
+ class SimpleMissingFinder(BaseTaskFinder, ABC):

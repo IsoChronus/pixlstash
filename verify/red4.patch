@@ -1,0 +1,11 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -3669,7 +3669,7 @@
+             .select_from(Picture)
+             .where(
+                 or_(
+-                    and_(Picture.description.is_(None), Picture.deleted.is_(False)),
++                    Picture.description.is_(None),
+                     Picture.description.like(
+                         DESCRIPTION_SENTINEL_LIKE_PATTERN,
+                         escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,

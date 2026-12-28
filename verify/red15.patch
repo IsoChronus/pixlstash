@@ -1,0 +1,11 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -3735,7 +3735,7 @@
+         stmt = (
+             select(func.count())
+             .select_from(Picture)
+-            .where(~Picture.faces.any(), Picture.deleted.is_(False))
++            .where(~Picture.faces.any())
+         )
+         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+         result = session.exec(stmt).one()
