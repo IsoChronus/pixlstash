@@ -23,6 +23,7 @@ touches CLIP) and the real suppression path (``_filter_and_claim`` /
 """
 
 import errno
+import json
 import logging
 import os
 import shutil
@@ -32,6 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -651,6 +653,70 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_searched_for_faces(
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "make_task, stored, expected",
+    [
+        pytest.param(
+            lambda db, pic: OrientationTask(db, [pic]),
+            lambda session, pid: session.get(Picture, pid).orientation,
+            6,
+            id="orientation",
+        ),
+        pytest.param(
+            lambda db, pic: ComfyUIExtractionTask(db, db.image_root, [pic]),
+            lambda session, pid: session.get(Picture, pid).comfyui_models,
+            '["made-with.safetensors"]',
+            id="comfyui",
+        ),
+    ],
+)
+def test_a_drive_that_goes_during_the_read_leaves_the_picture_to_be_read_again(
+    unmounted_vault, tmp_path, monkeypatch, make_task, stored, expected
+):
+    """The file is there when the stage starts and gone once it opens it. Its
+    value is read from the file when the drive is back, not stored as empty."""
+    vault, _ = unmounted_vault
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    path = str(drive / "turned.png")
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    text = PngInfo()
+    text.add_text(
+        "prompt",
+        json.dumps(
+            {
+                "1": {
+                    "class_type": "CheckpointLoaderSimple",
+                    "inputs": {"ckpt_name": "made-with.safetensors"},
+                }
+            }
+        ),
+    )
+    Image.new("RGB", (8, 8)).save(path, pnginfo=text, exif=exif)
+    pic_id = _seed_picture(vault, path)
+    pic = SimpleNamespace(id=pic_id, file_path=path)
+    unplugged = tmp_path / "unplugged"
+    open_image = Image.open
+
+    def unplug_then_open(*args, **kwargs):
+        drive.rename(unplugged)
+        return open_image(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Image, "open", unplug_then_open)
+        make_task(vault.db, pic)._run_task()
+
+    assert vault.db.run_task(lambda session: stored(session, pic_id)) is None
+    assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+    unplugged.rename(drive)
+    assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+    make_task(vault.db, pic)._run_task()
+
+    assert vault.db.run_task(lambda session: stored(session, pic_id)) == expected
 
 
 @pytest.mark.parametrize("size_recorded", [True, False], ids=["size", "no-size"])

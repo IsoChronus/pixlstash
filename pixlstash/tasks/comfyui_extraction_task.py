@@ -200,6 +200,14 @@ class ComfyUIExtractionTask(BaseTask):
                     exc,
                 )
 
+            # Held as above when the drive went away during the read.
+            if (
+                not embedded_metadata
+                and not os.path.exists(resolved)
+                and self._db.unprocessable_images.hold_if_unreachable(pic.id, resolved)
+            ):
+                continue
+
             # Always write at least "[]" so comfyui_models IS NULL remains the
             # "not yet checked" sentinel and this picture is never revisited.
             models_json = json.dumps(models)

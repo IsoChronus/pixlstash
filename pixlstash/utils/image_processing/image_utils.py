@@ -263,7 +263,12 @@ class ImageUtils:
             mtime = os.stat(file_path).st_mtime
         except OSError:
             return {}
-        return ImageUtils._extract_embedded_metadata_cached(file_path, mtime)
+        metadata = ImageUtils._extract_embedded_metadata_cached(file_path, mtime)
+        if not metadata and not os.path.exists(file_path):
+            # The file went away during the read, with its drive perhaps. The
+            # empty answer must not be given again once the file is back.
+            ImageUtils._extract_embedded_metadata_cached.cache_clear()
+        return metadata
 
     @staticmethod
     @functools.lru_cache(maxsize=512)

@@ -106,18 +106,19 @@ class OrientationTask(BaseTask):
             )
             if not file_path:
                 continue
-            # Held, not stored as 1, while its drive is unplugged: the finder
-            # looks only for a NULL orientation. Another stage may have held it
-            # first.
-            if not os.path.exists(
-                file_path
-            ) and self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path):
-                continue
             # read_orientation never raises: an unreadable or orientation-less
             # file reports 1, which is what the decoders assume anyway. Writing
             # that is what makes the probe terminate instead of re-selecting the
             # same rows for ever.
-            updates.append((int(pic.id), read_orientation(str(file_path))))
+            orientation = read_orientation(str(file_path))
+            # Held, not stored as 1, while its drive is unplugged: the finder
+            # looks only for a NULL orientation. Another stage may have held it
+            # first. Asked after the read, because the drive can go during it.
+            if not os.path.exists(
+                file_path
+            ) and self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path):
+                continue
+            updates.append((int(pic.id), orientation))
 
         if not updates:
             return {"changed_count": 0, "changed": []}
