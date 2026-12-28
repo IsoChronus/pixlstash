@@ -1,0 +1,15 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -2237,11 +2237,7 @@
+         int(picture_id)
+         for picture_id in session.exec(
+             select(Picture.id).where(
+-                Picture.id.in_(
+-                    scope_id_subquery(
+-                        session, wanted, name="_pixlstash_undo_target_ids"
+-                    )
+-                )
++                Picture.id.in_(wanted)
+             )
+         ).all()
+         if picture_id is not None

@@ -1,0 +1,12 @@
+--- a/pixlstash/routes/pictures/_misc.py
++++ b/pixlstash/routes/pictures/_misc.py
+@@ -772,9 +772,6 @@
+ 
+         # Enforce token scope: scoped tokens must not see pictures outside
+         # their authorised resource (picture_set, character, project).
+-        if scope_allowed is not None:
+-            candidate_ids = candidate_ids & scope_allowed
+-
+         def fetch_likeness(session):
+             rows = session.exec(
+                 select(PictureLikeness).where(PictureLikeness.likeness >= threshold)

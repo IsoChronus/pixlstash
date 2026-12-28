@@ -1,0 +1,11 @@
+--- a/pixlstash/tasks/reference_folder_scan_task.py
++++ b/pixlstash/tasks/reference_folder_scan_task.py
+@@ -1680,8 +1680,6 @@
+                 continue
+             if path not in disk_paths:
+                 # Not looked for, so its row is kept and its edit waits too.
+-                if any(path_is_within(path, root) for root in unscanned_roots):
+-                    unread.add(path)
+                 continue
+             try:
+                 size_bytes = os.path.getsize(path)

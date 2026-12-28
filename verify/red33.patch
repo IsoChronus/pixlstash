@@ -1,0 +1,10 @@
+--- a/pixlstash/routes/guest_scores.py
++++ b/pixlstash/routes/guest_scores.py
+@@ -82,7 +82,6 @@
+                 select(GuestScore)
+                 .join(GuestSession, GuestSession.session_id == GuestScore.session_id)
+                 .where(GuestScore.session_id == session_id)
+-                .where(GuestSession.token_public_id == token_public_id)
+             ).all()
+             return {str(row.picture_id): row.score for row in rows}
+ 

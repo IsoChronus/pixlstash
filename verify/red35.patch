@@ -1,0 +1,11 @@
+--- a/pixlstash/services/stack_membership.py
++++ b/pixlstash/services/stack_membership.py
+@@ -99,7 +99,7 @@
+         int(stack_id)
+         for stack_id in session.exec(
+             select(Picture.stack_id).where(
+-                Picture.id.in_(input_scope),
++                Picture.id.in_(ids),
+                 Picture.stack_id.is_not(None),
+             )
+         ).all()

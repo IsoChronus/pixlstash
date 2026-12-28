@@ -1,0 +1,13 @@
+--- a/pixlstash/routes/pictures/_search.py
++++ b/pixlstash/routes/pictures/_search.py
+@@ -492,10 +492,6 @@
+     # allowed by the token's resource scope.  This prevents a scoped
+     # token (e.g. picture_set, project, character) from seeing pictures
+     # outside its authorised scope by passing arbitrary filter params.
+-    if scope_allowed is not None:
+-        candidate_ids = (
+-            scope_allowed if candidate_ids is None else candidate_ids & scope_allowed
+-        )
+ 
+     if candidate_ids is not None and not candidate_ids:
+         return []
