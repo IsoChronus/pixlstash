@@ -1,0 +1,212 @@
+diff --git a/frontend/src/composables/useGridFetch.js b/frontend/src/composables/useGridFetch.js
+index e77ef8555..de5be07e4 100644
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -44,6 +44,7 @@ import { useSearchStore } from "../stores/useSearchStore";
+ import { useInboxStore } from "../stores/useInboxStore";
+ import { useNoticeStore } from "../stores/useNoticeStore";
+ import { useOperationStore } from "../stores/useOperationStore";
++import { useWsStore } from "../stores/useWsStore";
+ import { errorDetail } from "../utils/apiError";
+ import {
+   ALL_PICTURES_ID,
+@@ -138,6 +139,7 @@ export function useGridFetch(
+   const inboxStore = useInboxStore();
+   const noticeStore = useNoticeStore();
+   const operationStore = useOperationStore();
++  const wsStore = useWsStore();
+ 
+   // The three folder facets are one selection in the sidebar; the query wants
+   // them as separate params.
+@@ -1333,8 +1335,13 @@ export function useGridFetch(
+         // own rows rather than a copy of the whole grid; nothing shifts. The
+         // write reaches what reads the grid's rows, not a watcher of the grid
+         // array itself, which fires only when the array is replaced. Returns
+-        // the rows written.
+-        const splicePictures = (pictures, offset) => {
++        // the rows written. A batch that brings fewer rows than it `asked` for
++        // is kept as the stream's short batch.
++        let shortBatchIds = [];
++        const splicePictures = (pictures, offset, asked) => {
++          if (pictures.length < asked) {
++            shortBatchIds = pictures.map((pic) => pic.id);
++          }
+           const grid = allGridImages.value;
+           const written = [];
+           for (let i = 0; i < pictures.length; i++) {
+@@ -1497,7 +1504,7 @@ export function useGridFetch(
+         fetchPhaseTimings.firstBatchMs = firstResTimed?.elapsedMs ?? null;
+ 
+         const firstPics = firstResTimed?.body?.pictures ?? [];
+-        splicePictures(firstPics, 0);
++        splicePictures(firstPics, 0, FIRST_BATCH);
+         picturesShown = true;
+         hasLoadedOnce.value = true;
+         initialRender.value = false;
+@@ -1561,7 +1568,7 @@ export function useGridFetch(
+             ghostsBefore(potentialLastBatchStart) === 0
+           ) {
+             const lastPics = lastResTimed?.body?.pictures ?? [];
+-            splicePictures(lastPics, potentialLastBatchStart);
++            splicePictures(lastPics, potentialLastBatchStart, LAST_BATCH);
+           } else {
+             // Rows went or were ghosted while the tail was out, and the server
+             // may have read it on either side of that, so its cells are not
+@@ -1619,7 +1626,7 @@ export function useGridFetch(
+           const bgNetworkElapsedMs = bgResTimed.elapsedMs;
+           const bgUiStartedAt = getNowMs();
+           const bgPics = bgResTimed?.body?.pictures ?? [];
+-          const bgRows = splicePictures(bgPics, bgOffset);
++          const bgRows = splicePictures(bgPics, bgOffset, limit);
+           updateVisibleThumbnails();
+           // Keep lastFetchedGridImages current so deletes during streaming work.
+           // While both lists are still the ones this load wrote, the batch's
+@@ -1666,9 +1673,14 @@ export function useGridFetch(
+         // Sync lastFetchedGridImages so that removeImagesById/rebuildGridImagesFromLastFetch
+         // works correctly after a delete during streaming.
+         const postProcessStartedAt = getNowMs();
+-        lastFetchedGridImages.value = allGridImages.value.filter(
+-          (img) => img && img.id != null,
+-        );
++        const seenIds = new Set();
++        const shownTwice = new Set();
++        lastFetchedGridImages.value = allGridImages.value.filter((img) => {
++          if (!img || img.id == null) return false;
++          if (seenIds.has(img.id)) shownTwice.add(img.id);
++          seenIds.add(img.id);
++          return true;
++        });
+         // Safety net: trim trailing placeholders the stream never filled.  If the
+         // count and stream queries ever drift again (stream yields fewer rows than
+         // COUNT(*)), the surplus tail cells would sit as permanent spinners.  Only
+@@ -1679,17 +1691,30 @@ export function useGridFetch(
+         while (_filledEnd > 0 && _finalGrid[_filledEnd - 1]?.id == null) {
+           _filledEnd -= 1;
+         }
+-        if (_filledEnd < _finalGrid.length) {
+-          console.warn(
+-            "[ImageGrid.vue] Stream returned fewer rows than the count; trimming",
+-            _finalGrid.length - _filledEnd,
+-            "trailing placeholder cells.",
+-          );
++        const trimmed = _filledEnd < _finalGrid.length;
++        if (trimmed) {
+           allGridImages.value = _finalGrid.slice(0, _filledEnd);
+           if (visibleEnd.value > _filledEnd) {
+             visibleEnd.value = _filledEnd;
+           }
+         }
++        // A removal on the server while a batch was read, before the grid
++        // applied it, lands that batch's rows a cell off: a picture shows
++        // twice, or the stream ends short. The pill offers the reload; it needs
++        // ids, so a short end alone gives the rows read after the shift, or the
++        // last row shown when that batch brought none. Under an open lightbox
++        // the reload waits for its close instead, as every pill does.
++        let driftIds = [...shownTwice];
++        if (!driftIds.length && trimmed) {
++          driftIds = shortBatchIds.length
++            ? shortBatchIds
++            : allGridImages.value.slice(-1).map((img) => img.id);
++        }
++        if (driftIds.length && lightboxOpen.value) {
++          pendingLightboxGridRefresh.value = true;
++        } else {
++          wsStore.addSortChangedExternalIds(driftIds);
++        }
+         fetchPhaseTimings.postProcessMs = Math.max(
+           0,
+           getNowMs() - postProcessStartedAt,
+diff --git a/frontend/src/composables/useGridFetch.test.js b/frontend/src/composables/useGridFetch.test.js
+index 44a19e813..d7667b1a8 100644
+--- a/frontend/src/composables/useGridFetch.test.js
++++ b/frontend/src/composables/useGridFetch.test.js
+@@ -10,6 +10,7 @@ import { useGridFetch } from "./useGridFetch.js";
+ import { useSearchStore } from "../stores/useSearchStore.js";
+ import { useNoticeStore } from "../stores/useNoticeStore.js";
+ import { useOperationStore } from "../stores/useOperationStore.js";
++import { useWsStore } from "../stores/useWsStore.js";
+ import { SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore.js";
+ import { filterChips } from "../utils/filterChips.js";
+ import {
+@@ -353,6 +354,52 @@ describe("useGridFetch streaming path", () => {
+     // trimmed length.
+     expect(refs.visibleEnd.value).toBe(3);
+     expect(refs.lastFetchedGridImages.value).toHaveLength(3);
++    // The shorter grid may be missing pictures: the refresh pill says so.
++    expect(useWsStore().sortChangedExternalIds).toEqual([21, 22, 23]);
++  });
++
++  it("raises the refresh pill when the batch that comes back short brings no row", async () => {
++    // One picture goes on the server after the first batch: the batch at 200
++    // then finds nothing, and the grid keeps 200 cells that may be stale.
++    getPictureCount.mockResolvedValue({ count: 201 });
++    streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
++      const pictures = Array.from({ length: 200 }, (_, i) => ({ id: i + 1 }))
++        .slice(offset, offset + batchLimit);
++      return Promise.resolve({ pictures });
++    });
++    const { grid, refs } = makeHarness();
++
++    await grid.fetchAllGridImages({ force: true });
++
++    expect(refs.allGridImages.value).toHaveLength(200);
++    expect(useWsStore().sortChangedExternalIds).toEqual([200]);
++  });
++
++  it("leaves a short stream's reload to the lightbox's close, with no pill", async () => {
++    // The lightbox opened over the first load (from the URL, or mid-stream).
++    getPictureCount.mockResolvedValue({ count: 5 });
++    streamPictures.mockResolvedValue({
++      pictures: [{ id: 21 }, { id: 22 }, { id: 23 }],
++    });
++    const { grid, refs } = makeHarness({ lightboxOpen: true });
++
++    await grid.fetchAllGridImages({ force: true });
++
++    expect(useWsStore().sortChangedExternalIds).toEqual([]);
++    expect(refs.pendingLightboxGridRefresh.value).toBe(true);
++  });
++
++  it("raises no refresh pill when the stream fills every cell once", async () => {
++    // The first batch asks for more rows than a small view has.
++    getPictureCount.mockResolvedValue({ count: 3 });
++    streamPictures.mockResolvedValue({
++      pictures: [{ id: 21 }, { id: 22 }, { id: 23 }],
++    });
++    const { grid } = makeHarness();
++
++    await grid.fetchAllGridImages({ force: true });
++
++    expect(useWsStore().sortChangedExternalIds).toEqual([]);
+   });
+ 
+   it("fails the load when the early tail batch fails, rather than showing a shorter grid", async () => {
+@@ -1113,6 +1160,28 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
+     },
+   );
+ 
++  it("raises the refresh pill for a picture a delete the grid has not applied yet shows twice", async () => {
++    // The server deletes picture 3 as the batch at 5,200 is read, before the
++    // grid hears of it: every later row lands one cell early, and the last
++    // background row, 11,801, is also the early tail's first.
++    const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
++    let server = all;
++    streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
++      if (offset === 5200) server = all.filter((id) => id !== 3);
++      const pictures = server
++        .slice(offset, offset + batchLimit)
++        .map((id) => ({ id }));
++      return Promise.resolve({ pictures });
++    });
++    const { grid, refs } = makeHarness();
++
++    await grid.fetchAllGridImages({ force: true });
++
++    const ids = refs.allGridImages.value.map((row) => row.id);
++    expect(ids.filter((id) => id === 11_801)).toHaveLength(2);
++    expect(useWsStore().sortChangedExternalIds).toEqual([11_801]);
++  });
++
+   // A move to the Scrapheap takes picture 3 out of the server's list at once,
+   // while the grid keeps its tile, ghosted, until the undo window closes.
+   it.each([

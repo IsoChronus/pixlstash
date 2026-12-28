@@ -1,0 +1,145 @@
+diff --git a/frontend/src/composables/useGridFetch.js b/frontend/src/composables/useGridFetch.js
+index e77ef8555..09833c889 100644
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -672,6 +672,11 @@ export function useGridFetch(
+   // ============================================================
+   // GRID FETCH
+   // ============================================================
++  // The one re-read owed to the reloads a running load of the same view
++  // turned away (null when none is owed): that load may have read before the
++  // change a reload was asked for. It runs when the load settles.
++  let queuedReread = null;
++
+   async function fetchAllGridImages(options = {}) {
+     const force = options?.force === true;
+     const activeSortKey = getActiveSortKey();
+@@ -737,6 +742,11 @@ export function useGridFetch(
+         lastFetchError.value.at || 0,
+       );
+       if (now - lastActivity < 2500) {
++        queuedReread = {
++          preserveScroll:
++            queuedReread?.preserveScroll === true ||
++            fetchStartedWithPreserveScroll,
++        };
+         return;
+       }
+       imagesLoading.value = false;
+@@ -756,6 +766,8 @@ export function useGridFetch(
+       return;
+     }
+     lastFetchKey.value = fetchKey;
++    // A load that starts now reads after every reload turned away so far.
++    queuedReread = null;
+     const loadId = (gridLoadEpoch.value += 1);
+     if (typeof onGridFetchStart === "function") {
+       onGridFetchStart({
+@@ -1887,6 +1899,15 @@ export function useGridFetch(
+       if (loadId === gridLoadEpoch.value) {
+         imagesLoading.value = false;
+         gridReady.value = true;
++        // On a timer, so this load has put its own place back first; and
++        // forced, as the success it has just stamped would turn an unforced
++        // re-read away too. A load that starts before the timer fires has
++        // taken the re-read's place, and owes any later one when it settles.
++        if (queuedReread)
++          setTimeout(() => {
++            if (loadId === gridLoadEpoch.value)
++              void fetchAllGridImages({ ...queuedReread, force: true });
++          }, 0);
+       }
+     }
+     if (!initialRender.value) {
+diff --git a/frontend/src/composables/useGridFetch.test.js b/frontend/src/composables/useGridFetch.test.js
+index 44a19e813..5e9cff383 100644
+--- a/frontend/src/composables/useGridFetch.test.js
++++ b/frontend/src/composables/useGridFetch.test.js
+@@ -735,6 +735,87 @@ describe("useGridFetch: a load the next one overtook", () => {
+   });
+ });
+ 
++describe("useGridFetch: a reload that meets a running load of its view", () => {
++  let clock;
++  beforeEach(() => {
++    searchPictures.mockReset();
++    let now = Date.now();
++    clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 5));
++  });
++  afterEach(() => {
++    clock.mockRestore();
++  });
++
++  // Loads the view, sends its reload while a second load of the view runs,
++  // and lets that load settle.
++  async function reloadDuringALoad() {
++    let answerRunning;
++    searchPictures
++      .mockResolvedValueOnce([{ id: 1 }])
++      .mockImplementationOnce(
++        () => new Promise((resolve) => (answerRunning = resolve)),
++      );
++    const harness = makeHarness();
++    useSearchStore().searchQuery = "coffee";
++    await harness.grid.fetchAllGridImages({ force: true });
++    const running = harness.grid.fetchAllGridImages({ force: true });
++    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(2));
++    // The reload after a change, which the running load may have read before.
++    await harness.grid.fetchAllGridImages({ preserveScroll: true });
++    answerRunning([{ id: 1 }]);
++    await running;
++    return harness;
++  }
++
++  it("reads the view again once that load settles, keeping the place", async () => {
++    const { refs, callbacks } = await reloadDuringALoad();
++    let answerReread;
++    searchPictures.mockImplementationOnce(
++      () => new Promise((resolve) => (answerReread = resolve)),
++    );
++
++    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(3));
++    refs.visibleStart.value = 3;
++    refs.visibleEnd.value = 5;
++    answerReread(Array.from({ length: 10 }, (_, i) => ({ id: i + 1 })));
++    await vi.waitFor(() =>
++      expect(callbacks.onGridFetchDone).toHaveBeenCalledTimes(3),
++    );
++    expect(refs.allGridImages.value).toHaveLength(10);
++    expect([refs.visibleStart.value, refs.visibleEnd.value]).toEqual([3, 5]);
++  });
++
++  it("leaves the re-read to a load that starts first", async () => {
++    const { grid } = await reloadDuringALoad();
++    useSearchStore().searchQuery = "tea";
++    await grid.fetchAllGridImages({ force: true });
++    await new Promise((resolve) => setTimeout(resolve, 0));
++
++    expect(searchPictures.mock.calls.map((call) => call[0])).toEqual([
++      "coffee",
++      "coffee",
++      "tea",
++    ]);
++  });
++
++  it("waits for a load that starts first to settle before reading again", async () => {
++    const { grid } = await reloadDuringALoad();
++    let answerNext;
++    searchPictures.mockImplementationOnce(
++      () => new Promise((resolve) => (answerNext = resolve)),
++    );
++    const next = grid.fetchAllGridImages({ force: true });
++    // A reload that meets the new load, with the old load's re-read not yet run.
++    await grid.fetchAllGridImages({ preserveScroll: true });
++    await new Promise((resolve) => setTimeout(resolve, 0));
++    expect(searchPictures).toHaveBeenCalledTimes(3);
++
++    answerNext([{ id: 1 }]);
++    await next;
++    await vi.waitFor(() => expect(searchPictures).toHaveBeenCalledTimes(4));
++  });
++});
++
+ describe("useGridFetch text search: narrowing to text matches (#1197)", () => {
+   const ROWS = [
+     { id: 1, text_match: true },

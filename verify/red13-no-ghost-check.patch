@@ -1,0 +1,12 @@
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -1394,8 +1394,7 @@
+         // ghost list says nothing left: a new view drops the last one's ghosts.
+         const ghosts = operationStore.ghostPictureIds;
+         if (
+-          allGridImages.value !== gridAtSend ||
+-          (ghosts.length && ghosts !== ghostsAtSend)
++          allGridImages.value !== gridAtSend
+         ) {
+           earlyFirstReq = null;
+         }

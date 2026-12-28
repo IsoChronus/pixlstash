@@ -1,0 +1,15 @@
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -1393,12 +1393,6 @@
+         // array, and a move to the Scrapheap replaces the ghosts. An emptied
+         // ghost list says nothing left: a new view drops the last one's ghosts.
+         const ghosts = operationStore.ghostPictureIds;
+-        if (
+-          allGridImages.value !== gridAtSend ||
+-          (ghosts.length && ghosts !== ghostsAtSend)
+-        ) {
+-          earlyFirstReq = null;
+-        }
+         fetchPhaseTimings.countMs = Math.max(0, getNowMs() - countStartedAt);
+         const total =
+           typeof countBody?.count === "number" ? countBody.count : 0;

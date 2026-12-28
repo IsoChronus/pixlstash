@@ -1,0 +1,583 @@
+diff --git a/frontend/src/api/pictures.js b/frontend/src/api/pictures.js
+index d2d6da198..a075700f2 100644
+--- a/frontend/src/api/pictures.js
++++ b/frontend/src/api/pictures.js
+@@ -174,13 +174,15 @@ export async function getPictureThumbnailBlob(id, { cacheBuster } = {}) {
+  * grid uses it to size its placeholder scroll area before any row has loaded.
+  *
+  * @param {string} [query=""] - pre-encoded filter query string, no leading `?`.
++ * @param {Object} [options]
++ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+  * @returns {Promise<Object>} the response body, whose `count` is the total.
+  */
+-export async function getPictureCount(query = "") {
++export async function getPictureCount(query = "", { signal } = {}) {
+   const url = query
+     ? `/pictures/count?${query}`
+     : `/pictures/count`;
+-  return unwrap(apiClient.get(url));
++  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
+ }
+ 
+ /**
+@@ -194,15 +196,15 @@ export async function getPictureCount(query = "") {
+  * @param {Object} options
+  * @param {number} options.offset
+  * @param {number} options.batchLimit
++ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+  * @returns {Promise<Object>} the response body, whose `pictures` is the batch.
+  */
+ export async function streamPictures(
+   query,
+-  { offset, batchLimit },
++  { offset, batchLimit, signal },
+ ) {
+-  return unwrap(apiClient.get(
+-    `/pictures/stream?${query}&offset=${offset}&batch_limit=${batchLimit}`,
+-  ));
++  const url = `/pictures/stream?${query}&offset=${offset}&batch_limit=${batchLimit}`;
++  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
+ }
+ 
+ /**
+@@ -210,17 +212,19 @@ export async function streamPictures(
+  *
+  * @param {number|string} threshold - similarity cut-off.
+  * @param {string} [query=""] - pre-encoded filter query string.
++ * @param {Object} [options]
++ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+  * @returns {Promise<Array<Object>>} the grouped pictures (the response body).
+  */
+ export async function getLikenessGroups(
+   threshold,
+   query = "",
++  { signal } = {},
+ ) {
+-  return unwrap(apiClient.get(
+-    `/pictures/likeness-groups?threshold=${encodeURIComponent(threshold)}${
+-      query ? `&${query}` : ""
+-    }`,
+-  ));
++  const url = `/pictures/likeness-groups?threshold=${encodeURIComponent(threshold)}${
++    query ? `&${query}` : ""
++  }`;
++  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
+ }
+ 
+ /**
+@@ -236,20 +240,22 @@ export async function getLikenessGroups(
+  * @param {Object} [options]
+  * @param {number} [options.topN=500]
+  * @param {number} [options.threshold] - minimum likeness to include.
++ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
+  * @returns {Promise<Array<Object>>} ranked matches (the response body).
+  */
+ export async function faceSearch(
+   sourceFaceId,
+-  { topN = 500, threshold } = {},
++  { topN = 500, threshold, signal } = {},
+ ) {
+   const params = new URLSearchParams({
+     source_face_id: String(sourceFaceId),
+     top_n: String(topN),
+   });
+   if (threshold != null) params.append("threshold", String(threshold));
+-  return unwrap(apiClient.post(
+-    `/pictures/face-search?${params.toString()}`,
+-  ));
++  const url = `/pictures/face-search?${params.toString()}`;
++  return unwrap(
++    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
++  );
+ }
+ 
+ /**
+@@ -276,6 +282,7 @@ export async function faceSearch(
+  *   than the UI's default cut so the slider can be widened without a refetch.
+  * @param {boolean} [options.excludeAssigned=true]
+  * @param {boolean} [options.includeReferenceScores=true]
++ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
+  * @returns {Promise<Array<Object>>} ranked matches (the response body).
+  */
+ export async function characterFaceSearch(
+@@ -285,6 +292,7 @@ export async function characterFaceSearch(
+     threshold = 0.5,
+     excludeAssigned = true,
+     includeReferenceScores = true,
++    signal,
+   } = {},
+ ) {
+   const params = new URLSearchParams({
+@@ -298,9 +306,10 @@ export async function characterFaceSearch(
+   if (includeReferenceScores) {
+     params.append("include_reference_scores", "true");
+   }
+-  return unwrap(apiClient.post(
+-    `/pictures/face-search?${params.toString()}`,
+-  ));
++  const url = `/pictures/face-search?${params.toString()}`;
++  return unwrap(
++    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
++  );
+ }
+ 
+ /**
+@@ -318,9 +327,11 @@ export async function characterFaceSearch(
+  * slider's useful range is unknown until `cohesion` comes back.
+  *
+  * @param {number|string} setId
++ * @param {Object} [options]
++ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
+  * @returns {Promise<Array<Object>>} ranked matches (the response body).
+  */
+-export async function setLikenessSearch(setId) {
++export async function setLikenessSearch(setId, { signal } = {}) {
+   const params = new URLSearchParams({
+     source_set_id: String(setId),
+     top_n: "500",
+@@ -328,9 +339,10 @@ export async function setLikenessSearch(setId) {
+     exclude_set_id: String(setId),
+     include_tag_counts: "true",
+   });
+-  return unwrap(apiClient.post(
+-    `/pictures/likeness-search?${params.toString()}`,
+-  ));
++  const url = `/pictures/likeness-search?${params.toString()}`;
++  return unwrap(
++    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
++  );
+ }
+ 
+ /**
+@@ -343,11 +355,12 @@ export async function setLikenessSearch(setId) {
+  * @param {Object} [options]
+  * @param {number} [options.topN=500]
+  * @param {number} [options.threshold=0.05]
++ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
+  * @returns {Promise<Array<Object>>} ranked matches (the response body).
+  */
+ export async function likenessSearch(
+   sourcePictureIds,
+-  { topN = 500, threshold = 0.05 } = {},
++  { topN = 500, threshold = 0.05, signal } = {},
+ ) {
+   const params = new URLSearchParams();
+   sourcePictureIds.forEach((id) =>
+@@ -355,26 +368,33 @@ export async function likenessSearch(
+   );
+   params.append("top_n", String(topN));
+   params.append("threshold", String(threshold));
+-  return unwrap(apiClient.post(
+-    `/pictures/likeness-search?${params.toString()}`,
+-  ));
++  const url = `/pictures/likeness-search?${params.toString()}`;
++  return unwrap(
++    signal ? apiClient.post(url, undefined, { signal }) : apiClient.post(url),
++  );
+ }
+ 
++/** The most matches the grid asks a text search for. */
++export const MAX_SEARCH_RESULTS = 10000;
++
+ /**
+  * Text-search the library. The server decides which pictures answer the
+  * text, so no score floor is sent.
+  *
+  * @param {string} text
+  * @param {Object} [options]
+- * @param {number} [options.topN=10000]
++ * @param {number} [options.topN=MAX_SEARCH_RESULTS]
+  * @param {string} [options.query=""] - pre-encoded filter query string to
+  *   narrow the search to the current scope.
++ * @param {AbortSignal} [options.signal] - cancels the search when aborted.
+  * @returns {Promise<Array<Object>>} the matching pictures (the response body).
+  */
+-export async function searchPictures(text, { topN = 10000, query = "" } = {}) {
+-  return unwrap(apiClient.get(
+-    `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`,
+-  ));
++export async function searchPictures(
++  text,
++  { topN = MAX_SEARCH_RESULTS, query = "", signal } = {},
++) {
++  const url = `/pictures/search?query=${encodeURIComponent(text)}&limit=${topN}${query ? `&${query}` : ""}`;
++  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
+ }
+ 
+ /**
+@@ -1123,17 +1143,19 @@ export async function clearGuestScoreSession() {
+  * @param {boolean} [options.onlyDeleted] - read them from the Scrapheap.
+  * @param {string} [options.viewQuery] - a listing query string to narrow the
+  *   ids by (the grid's own view): only ids the view would list come back.
++ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+  * @returns {Promise<Array<Object>>} the pictures (the response body).
+  */
+ export async function listPicturesByIds(
+   ids,
+-  { fields, onlyDeleted, viewQuery } = {},
++  { fields, onlyDeleted, viewQuery, signal } = {},
+ ) {
+   const params = new URLSearchParams(viewQuery);
+   ids.forEach((id) => params.append("id", String(id)));
+   if (fields) params.set("fields", fields);
+   if (onlyDeleted) params.set("only_deleted", "true");
+-  return unwrap(apiClient.get(`/pictures?${params.toString()}`));
++  const url = `/pictures?${params.toString()}`;
++  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
+ }
+ 
+ /**
+diff --git a/frontend/src/api/pictures.test.js b/frontend/src/api/pictures.test.js
+index c964ebfa5..f5b8329fe 100644
+--- a/frontend/src/api/pictures.test.js
++++ b/frontend/src/api/pictures.test.js
+@@ -145,7 +145,7 @@ describe("api/pictures", () => {
+     apiClient.get.mockResolvedValue({ data: [] });
+     await searchPictures("red car", { query: "character_id=2" });
+     expect(apiClient.get).toHaveBeenCalledWith(
+-      "/pictures/search?query=red%20car&top_n=10000&character_id=2",
++      "/pictures/search?query=red%20car&limit=10000&character_id=2",
+     );
+   });
+ 
+diff --git a/frontend/src/components/views/ImageGrid.vue b/frontend/src/components/views/ImageGrid.vue
+index fef43bffa..4b757f5ca 100644
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -1488,6 +1488,7 @@ import {
+   downloadExport,
+   listPicturesByIds,
+   rotatePictures,
++  MAX_SEARCH_RESULTS,
+ } from "../../api/pictures";
+ import {
+   getStack,
+@@ -5593,7 +5594,14 @@ const searchStatus = computed(() => {
+   const scope = selectionStore.isAllPicturesActive
+     ? ""
+     : ` in ${props.activeCategoryLabel}`;
+-  const noun = searchStore.textMatchesOnly ? "matches in text" : "matches";
++  const cached = textSearchResults.value;
++  // A full answer may have left matches out, so the pill says it is cut.
++  const cut =
++    query && cached?.query === query && cached.rows.length >= MAX_SEARCH_RESULTS
++      ? ` (first ${MAX_SEARCH_RESULTS.toLocaleString()} only)`
++      : "";
++  const noun =
++    (searchStore.textMatchesOnly ? "matches in text" : "matches") + cut;
+   if (total === 0) {
+     return { count: null, label: `No ${noun}${forQuery}${scope}` };
+   }
+@@ -10541,6 +10549,11 @@ async function exportCurrentViewToZip(options = {}) {
+   if (options.includeStackMembers === true) {
+     extraParams.append("include_stack_members", "true");
+   }
++  // A search view holds the search's first MAX_SEARCH_RESULTS matches, so its
++  // export takes no more.
++  if (new URLSearchParams(selection.query).has("query")) {
++    extraParams.append("limit", String(MAX_SEARCH_RESULTS));
++  }
+   if (resolution) {
+     extraParams.append("resolution", resolution);
+   }
+@@ -10733,6 +10746,9 @@ async function exportCurrentViewToFolder(options = {}) {
+   if (options.includeStackMembers === true) {
+     extraParams.append("include_stack_members", "true");
+   }
++  if (new URLSearchParams(selection.query).has("query")) {
++    extraParams.append("limit", String(MAX_SEARCH_RESULTS));
++  }
+   if (resolution) {
+     extraParams.append("resolution", resolution);
+   }
+diff --git a/frontend/src/components/views/ImageGridExportPolling.test.js b/frontend/src/components/views/ImageGridExportPolling.test.js
+index f3bdcdf26..5f4c29004 100644
+--- a/frontend/src/components/views/ImageGridExportPolling.test.js
++++ b/frontend/src/components/views/ImageGridExportPolling.test.js
+@@ -269,6 +269,21 @@ describe.each(kinds)("$name", (kind) => {
+     expect(posted.filter((n) => n.level === "error")).toEqual([]);
+   });
+ 
++  it("asks a search view's export for no more matches than the grid shows", async () => {
++    await mountGrid();
++    wrapper.vm.$.setupState.searchStore.searchQuery = "lighthouse";
++    exportStatus.mockResolvedValue(kind.completed(1));
++
++    await kind.start(wrapper.vm);
++
++    const [started] = [...apiGet.mock.calls, ...apiPost.mock.calls]
++      .map(([url]) => String(url))
++      .filter((url) => /^\/pictures\/export(\/folder)?\?/.test(url));
++    const params = new URLSearchParams(started.split("?")[1]);
++    expect(params.get("query")).toBe("lighthouse");
++    expect(params.get("limit")).toBe("10000");
++  });
++
+   it("keeps following an export through a dropped connection", async () => {
+     await mountGrid();
+     const lost = Object.assign(new Error("Network Error"), {
+diff --git a/frontend/src/components/views/ImageGridLoadingState.test.js b/frontend/src/components/views/ImageGridLoadingState.test.js
+index c99aa504d..c7f94578b 100644
+--- a/frontend/src/components/views/ImageGridLoadingState.test.js
++++ b/frontend/src/components/views/ImageGridLoadingState.test.js
+@@ -249,6 +249,20 @@ describe("the search pill when the search itself failed", () => {
+       label: 'No matches for "lion"',
+     });
+   });
++
++  it.each([
++    [10000, `matches (first ${(10000).toLocaleString()} only)`],
++    [9999, "matches"],
++  ])("says so when %i matches are all a search sends", async (count, noun) => {
++    const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1 }));
++    answerSearch(() => Promise.resolve({ data: rows }));
++    const wrapper = await settleSearch();
++
++    expect(wrapper.vm.searchStatus).toEqual({
++      count,
++      label: `${noun} for "lion"`,
++    });
++  });
+ });
+ 
+ describe("once the fetch has answered with nothing", () => {
+diff --git a/frontend/src/components/widgets/PicturePicker.test.js b/frontend/src/components/widgets/PicturePicker.test.js
+index 71e3415f3..89293c369 100644
+--- a/frontend/src/components/widgets/PicturePicker.test.js
++++ b/frontend/src/components/widgets/PicturePicker.test.js
+@@ -288,9 +288,9 @@ describe("an import finishing while the picker is open", () => {
+ 
+ describe("the ceilings, and saying so", () => {
+   it("cuts a runaway search and says it cut it", async () => {
+-    // `/pictures/search` ignores `top_n` and defaults its limit to
+-    // `sys.maxsize`, and this grid is not virtualised - so the cap is applied
+-    // here, and a silent one would read as "that is all there is".
++    // `searchPictures` asks for up to 10,000 matches, and this grid is not
++    // virtualised - so the cap is applied here, and a silent one would read as
++    // "that is all there is".
+     searchPictures.mockResolvedValue(
+       Array.from({ length: 500 }, (_, i) => ({ id: 1000 + i })),
+     );
+@@ -638,8 +638,9 @@ describe("a person's face clusters", () => {
+     await w.find(".pp-search input").trigger("keydown", { key: "Enter" });
+     await flush(w);
+ 
+-    const [, { query }] = searchPictures.mock.calls.at(-1);
++    const [, { query, topN }] = searchPictures.mock.calls.at(-1);
+     expect(new URLSearchParams(query).get("character_id")).toBe("7");
++    expect(topN).toBe(Number.MAX_SAFE_INTEGER);
+     expect(tileIds(w)).toEqual([32, 31]);
+   });
+ });
+diff --git a/frontend/src/components/widgets/PicturePicker.vue b/frontend/src/components/widgets/PicturePicker.vue
+index f8b9f8969..124b726ad 100644
+--- a/frontend/src/components/widgets/PicturePicker.vue
++++ b/frontend/src/components/widgets/PicturePicker.vue
+@@ -334,9 +334,8 @@ const emit = defineEmits(["close", "pick"]);
+ // a 28k-picture library is narrowed; paging is the honest fallback, never the
+ // route, which is why `Show more` is a button rather than an infinite scroll.
+ const BATCH = 120;
+-// The same ceiling for search, which needs one imposed HERE: `GET
+-// /pictures/search` ignores `top_n` and defaults its `limit` to `sys.maxsize`,
+-// so a loose query answers with every picture that clears the server's match
++// The same ceiling for search, which needs one imposed HERE: `searchPictures`
++// asks for up to 10,000 of the pictures that clear the server's match
+ // floors and this grid is not virtualised. Cut, and SAID (see `capped` below) -
+ // a silent truncation reads as "that is all there is".
+ const SEARCH_CAP = 120;
+@@ -636,8 +635,12 @@ async function load({ append = false } = {}) {
+     }
+     if (text) {
+       // Search answers in one shot, so there is nothing to page through - and
+-      // no ceiling on the way back either, so one is applied here.
+-      const rows = await searchPictures(text, { query: scopeParams().toString() });
++      // its ceiling is the main grid's, so this list's own is applied here.
++      const options = { query: scopeParams().toString() };
++      // A cluster is cut from the person's matches below, so its search asks
++      // for every match: one ranked past the grid's ceiling would vanish.
++      if (tiles) options.topN = Number.MAX_SAFE_INTEGER;
++      const rows = await searchPictures(text, options);
+       if (seq !== loadSeq) return;
+       let all = Array.isArray(rows) ? rows : [];
+       if (tiles) {
+diff --git a/frontend/src/composables/useGridFetch.js b/frontend/src/composables/useGridFetch.js
+index e77ef8555..81018bafa 100644
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -176,6 +176,8 @@ export function useGridFetch(
+   const lastFetchKey = ref("");
+   const lastFetchError = ref({ key: "", at: 0 });
+   const lastFetchSuccess = ref({ key: "", at: 0 });
++  // Cancels the running load's reads when the next load starts.
++  let loadAbort = null;
+   // False after a load of the Scrapheap, which the server lists one row per
+   // picture; useStackOrdering's collapseStackImages reads it.
+   const loadFoldsStacks = ref(true);
+@@ -757,6 +759,9 @@ export function useGridFetch(
+     }
+     lastFetchKey.value = fetchKey;
+     const loadId = (gridLoadEpoch.value += 1);
++    loadAbort?.abort();
++    loadAbort = new AbortController();
++    const { signal } = loadAbort;
+     if (typeof onGridFetchStart === "function") {
+       onGridFetchStart({
+         loadId,
+@@ -791,7 +796,7 @@ export function useGridFetch(
+         return cached.matches;
+       let raw;
+       try {
+-        raw = await search(id);
++        raw = await search(id, { signal });
+       } catch (error) {
+         error.gridFetchPhase = phase;
+         throw error;
+@@ -802,7 +807,7 @@ export function useGridFetch(
+       if (ranked.length) {
+         const rows = await listPicturesByIds(
+           ranked.map((r) => r.picture_id),
+-          { fields: "grid" },
++          { fields: "grid", signal },
+         );
+         if (fetchAllGridImages.lastRequestId !== requestId) return null;
+         for (const pic of Array.isArray(rows) ? rows : []) {
+@@ -840,7 +845,9 @@ export function useGridFetch(
+         fetchMode = "likeness-groups";
+         const threshold = getStackThreshold(sortStore.stackThreshold);
+         const likenessGroupParams = buildLikenessGroupQueryParams();
+-        const data = await getLikenessGroups(threshold, likenessGroupParams);
++        const data = await getLikenessGroups(threshold, likenessGroupParams, {
++          signal,
++        });
+         if (fetchAllGridImages.lastRequestId !== requestId) {
+           if (isSortedFetch && options?.showProgress === true)
+             completeSmartScoreProgress(loadId, 0, false);
+@@ -938,7 +945,7 @@ export function useGridFetch(
+         fetchMode = "face-likeness-search";
+         // Face likeness search: POST to face-search with source_face_id.
+         const queryFaceId = faceLikenessSearchFaceId.value;
+-        const faceResultsRaw = await faceSearch(queryFaceId);
++        const faceResultsRaw = await faceSearch(queryFaceId, { signal });
+         const faceResults = Array.isArray(faceResultsRaw) ? faceResultsRaw : [];
+         if (!faceResults.length) {
+           images = [];
+@@ -946,6 +953,7 @@ export function useGridFetch(
+           const idOrder = faceResults.map((r) => r.picture_id);
+           const rows = await listPicturesByIds(idOrder, {
+             fields: "grid",
++            signal,
+           });
+           const picturesById = {};
+           for (const pic of Array.isArray(rows) ? rows : []) {
+@@ -958,7 +966,7 @@ export function useGridFetch(
+         // Reverse image search: POST to likeness-search with stored CLIP embeddings.
+         // Multiple IDs are combined with min similarity (must match all sources).
+         const queryPicIds = reverseImageSearchPictureIds.value;
+-        const likenessRaw = await likenessSearch(queryPicIds);
++        const likenessRaw = await likenessSearch(queryPicIds, { signal });
+         const likenessResults = Array.isArray(likenessRaw) ? likenessRaw : [];
+         if (!likenessResults.length) {
+           images = [];
+@@ -966,6 +974,7 @@ export function useGridFetch(
+           const idOrder = likenessResults.map((r) => r.picture_id);
+           const rows = await listPicturesByIds(idOrder, {
+             fields: "grid",
++            signal,
+           });
+           const picturesById = {};
+           for (const pic of Array.isArray(rows) ? rows : []) {
+@@ -988,7 +997,10 @@ export function useGridFetch(
+             ? cached.rows
+             : null;
+         if (!rows) {
+-          const body = await searchPictures(searchText, { query: params });
++          const body = await searchPictures(searchText, {
++            query: params,
++            signal,
++          });
+           rows = Array.isArray(body) ? body : [];
+           if (
+             textSearchResults &&
+@@ -1307,6 +1319,7 @@ export function useGridFetch(
+             const body = await streamPictures(streamQuery, {
+               offset,
+               batchLimit: STREAM_BATCH,
++              signal,
+             });
+             if (fetchAllGridImages.lastRequestId !== requestId) return;
+             const pictures = body?.pictures ?? [];
+@@ -1373,6 +1386,7 @@ export function useGridFetch(
+             streamPictures(streamQuery, {
+               offset: 0,
+               batchLimit: FIRST_BATCH,
++              signal,
+             }),
+           );
+         let earlyFirstReq = _charP.has("face_cluster")
+@@ -1384,6 +1398,7 @@ export function useGridFetch(
+         const countStartedAt = getNowMs();
+         const countBody = await getPictureCount(
+           `stack_leaders_only=true${_charSuffix}${_sortSuffix}${_formatSuffix}${_filterSuffix}`,
++          { signal },
+         );
+         if (fetchAllGridImages.lastRequestId !== requestId) return;
+         // A picture that left while the count was out is still in the early
+@@ -1487,6 +1502,7 @@ export function useGridFetch(
+               streamPictures(streamQuery, {
+                 offset: potentialLastBatchStart,
+                 batchLimit: LAST_BATCH,
++                signal,
+               }),
+             )
+           : Promise.resolve(null);
+@@ -1609,6 +1625,7 @@ export function useGridFetch(
+             streamPictures(streamQuery, {
+               offset: bgOff - ghosts,
+               batchLimit: limit,
++              signal,
+             }),
+           );
+           if (fetchAllGridImages.lastRequestId !== requestId) return;
+diff --git a/frontend/src/composables/useGridFetch.test.js b/frontend/src/composables/useGridFetch.test.js
+index 44a19e813..89d536776 100644
+--- a/frontend/src/composables/useGridFetch.test.js
++++ b/frontend/src/composables/useGridFetch.test.js
+@@ -194,6 +194,38 @@ describe("useGridFetch: the first load lands under an open lightbox", () => {
+   });
+ });
+ 
++describe("useGridFetch: leaving a view while it loads", () => {
++  beforeEach(() => {
++    getPictureCount.mockReset();
++    streamPictures.mockReset();
++    getPictureCount.mockResolvedValue({ count: 2 });
++  });
++
++  it("cancels the left view's reads, without reporting a failure", async () => {
++    // Settles only when cancelled, as a read the server is slow to answer.
++    streamPictures
++      .mockImplementationOnce(
++        (_query, { signal }) =>
++          new Promise((_resolve, reject) =>
++            signal?.addEventListener("abort", () =>
++              reject(new Error("canceled")),
++            ),
++          ),
++      )
++      .mockResolvedValueOnce({ pictures: [{ id: 101 }, { id: 102 }] });
++    const { grid } = makeHarness();
++
++    const left = grid.fetchAllGridImages({ force: true });
++    await vi.waitFor(() => expect(streamPictures).toHaveBeenCalledTimes(1));
++    useFilterStore().favouriteOnlyFilter = true;
++    await grid.fetchAllGridImages({ force: true });
++
++    expect(streamPictures.mock.calls[0][1].signal?.aborted).toBe(true);
++    await left;
++    expect(grid.imagesError.value).toBeNull();
++  });
++});
++
+ describe("useGridFetch streaming path", () => {
+   beforeEach(() => {
+     vi.clearAllMocks();

@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useGridFetch.js
++++ b/frontend/src/composables/useGridFetch.js
+@@ -1395,7 +1395,7 @@
+         const ghosts = operationStore.ghostPictureIds;
+         if (
+           allGridImages.value !== gridAtSend ||
+-          (ghosts.length && ghosts !== ghostsAtSend)
++          ghosts !== ghostsAtSend
+         ) {
+           earlyFirstReq = null;
+         }

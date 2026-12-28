@@ -1,0 +1,962 @@
+diff --git a/frontend/src/components/views/ImageGrid.vue b/frontend/src/components/views/ImageGrid.vue
+index fef43bffa..f8d4000bb 100644
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -2002,6 +2002,7 @@ const lastFetchedGridImages = ref([]);
+ // loading and stack composable)
+ const loadedRanges = ref([]);
+ let pendingRanges = [];
++let thumbnailRequestsOut = 0;
+ 
+ // ============================================================
+ // PLUGIN / EXPORT STATE
+@@ -2107,8 +2108,8 @@ async function handleGenerateDescription({ model } = {}) {
+   const ids = selectedPictureIds();
+   if (!ids.length || !props.backendUrl) return;
+   try {
+-    // One request marks the whole selection; each finished caption arrives
+-    // over descriptions_changed and refreshes its own card. No grid reload:
++    // One request marks the whole selection; the rail and the lightbox read
++    // each finished caption when descriptions_changed names it. No grid reload:
+     // that is what blanked the grid (#1162).
+     await resetPicturesDescriptions(ids, model ? { model } : {});
+   } catch (err) {
+@@ -2975,12 +2976,18 @@ watch(
+   },
+ );
+ 
+-// Above this many pictures a descriptions_changed event refreshes no cards.
+-// Cards show no description, so a bulk reset or a folder's sidecar read-in
+-// would only cost one metadata read per card. The rail and the lightbox
++// Above this many pictures a descriptions_changed event refreshes no cards: it
++// is a bulk reset or a folder's sidecar read-in. The rail and the lightbox
+ // re-read their own picture from the same event.
+ const MAX_DESCRIPTION_CARD_REFRESH = 50;
+ 
++// These sorts print a value on the card that is worked out after the import,
++// and only the card's own read brings it.
++const CARD_READ_SORTS = /SMART_SCORE|TEXT_CONTENT|TAG_UNCERTAINTY/;
++
++// Pictures a descriptions_changed event named and the grid has not read again.
++const captionedIds = new Set();
++
+ watch(
+   () => wsStore.wsDescriptionUpdate,
+   (payload) => {
+@@ -2993,12 +3000,35 @@ watch(
+       : [];
+     if (!pictureIds.length) return;
+     if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
+-    for (const id of pictureIds) {
+-      refreshGridImage(id);
+-    }
++    for (const id of pictureIds) captionedIds.add(getPictureId(id));
++    refreshCaptionedCards();
+   },
+ );
+ 
++// Cards show no caption, but in an import it comes last, after the faces, the
++// crop and the problem mark that no event names. The thumbnail request brings
++// those: once, from the first to the last named card on screen, and later for
++// the others.
++function refreshCaptionedCards() {
++  // A thumbnail answer still on its way can be older than the event, and would
++  // mark its cards as loaded. Its end calls this again.
++  if (!captionedIds.size || thumbnailRequestsOut) return;
++  const readCards = CARD_READ_SORTS.test(sortStore.selectedSort);
++  const onScreen = [];
++  rawRows(allGridImages.value).forEach((row, idx) => {
++    if (!captionedIds.delete(getPictureId(row?.id))) return;
++    // A card that holds a caption is read too, so the old one does not stay.
++    if (readCards || row.description !== undefined) {
++      refreshGridImage(row.id);
++      return;
++    }
++    invalidateThumbnailIndex(idx);
++    if (idx >= renderStart.value && idx < renderEnd.value) onScreen.push(idx);
++  });
++  captionedIds.clear();
++  if (onScreen.length) fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1);
++}
++
+ watch(
+   () => wsStore.wsPluginProgress,
+   (wrapped) => {
+@@ -5778,7 +5808,7 @@ function moveSelectedStackMember(where) {
+ 
+ function openSelectedStack() {
+   const id = selectedImageIds.value[0];
+-  const img = allGridImages.value.find(
++  const img = rawRows(allGridImages.value).find(
+     (item) => item?.id != null && String(item.id) === String(id),
+   );
+   if (img && !isStackExpandedForImage(img)) void toggleStackExpand(img);
+@@ -7863,7 +7893,9 @@ async function refreshGridImage(imageId, options = {}) {
+   if (!imageId) return;
+   const dId = getPictureId(imageId);
+   const findCard = () =>
+-    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
++    rawRows(allGridImages.value).findIndex(
++      (img) => getPictureId(img?.id) === dId,
++    );
+   const startIdx = findCard();
+   if (startIdx === -1) return;
+   const seq = ++cardRefreshSeq;
+@@ -7897,7 +7929,7 @@ async function refreshGridImage(imageId, options = {}) {
+         }
+       }
+     }
+-    const nextImages = allGridImages.value.slice();
++    const nextImages = rawRows(allGridImages.value);
+     nextImages[idx] = {
+       ...merged,
+       idx: current.idx ?? idx,
+@@ -7906,10 +7938,8 @@ async function refreshGridImage(imageId, options = {}) {
+     // The fetched row too, as a rating or heart given here does: expanding or
+     // collapsing stacks rebuilds the cards from it, and would put the value
+     // from before an undo back on the card.
+-    const rows = lastFetchedGridImages.value;
+-    const rowIdx = Array.isArray(rows)
+-      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
+-      : -1;
++    const rows = rawRows(lastFetchedGridImages.value);
++    const rowIdx = rows.findIndex((img) => getPictureId(img?.id) === dId);
+     if (rowIdx !== -1) {
+       const row = rows[rowIdx];
+       const nextRow = { ...row };
+@@ -9149,6 +9179,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+     return;
+   }
+   pendingRanges.push([start, end]);
++  thumbnailRequestsOut += 1;
+   // Fetch batch metadata for visible range
+   try {
+     let images = [];
+@@ -9380,6 +9411,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+     pendingRanges = pendingRanges.filter(
+       ([rangeStart, rangeEnd]) => rangeStart !== start || rangeEnd !== end,
+     );
++    thumbnailRequestsOut -= 1;
++    refreshCaptionedCards();
+   }
+ }
+ 
+diff --git a/frontend/src/components/views/ImageGridRealtimeInserts.test.js b/frontend/src/components/views/ImageGridRealtimeInserts.test.js
+index e0dab9a5a..8ab94e13b 100644
+--- a/frontend/src/components/views/ImageGridRealtimeInserts.test.js
++++ b/frontend/src/components/views/ImageGridRealtimeInserts.test.js
+@@ -199,8 +199,8 @@ describe("a picture the realtime path inserts", () => {
+ });
+ 
+ describe("a card the realtime path reads again", () => {
+-  // A caption run sends a description event per picture, and the grid's rows
+-  // can move while that picture's metadata read is out.
++  // An undo or a tag edit reads a card again, and the grid's rows can move
++  // while that picture's metadata read is out.
+   const shown = (wrapper) =>
+     wrapper.vm.allGridImages.map((img) => String(img?.id));
+ 
+@@ -227,7 +227,7 @@ describe("a card the realtime path reads again", () => {
+     // With no sort chosen the grid is newest id first.
+     expect(shown(wrapper)).toEqual(["103", "102", "101"]);
+ 
+-    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: [102] };
++    wrapper.vm.refreshGridImage(102);
+     await settle(wrapper);
+     wrapper.vm.removeImagesById([removedId]);
+     answerMetadata({ data: { id: 102, description: "a beach" } });
+diff --git a/frontend/src/components/views/ImageGridStackDelete.test.js b/frontend/src/components/views/ImageGridStackDelete.test.js
+index dbf741996..0f357015d 100644
+--- a/frontend/src/components/views/ImageGridStackDelete.test.js
++++ b/frontend/src/components/views/ImageGridStackDelete.test.js
+@@ -1,7 +1,7 @@
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { flushPromises, mount } from "@vue/test-utils";
+ import { createPinia, setActivePinia } from "pinia";
+-import { ref } from "vue";
++import { isReactive, ref, toRaw } from "vue";
+ import { useSelectionStore } from "../../stores/useSelectionStore";
+ import { useSortStore } from "../../stores/useSortStore";
+ import { useOperationStore } from "../../stores/useOperationStore";
+@@ -329,3 +329,29 @@ describe("deleting pictures from a stack", () => {
+     expect(shownIds()).toEqual(["1300", "1100"]);
+   }, 30000);
+ });
++
++describe("opening the selected stack", () => {
++  it("opens it without reading the rows through their proxies", async () => {
++    const grid = await mountGrid();
++    let proxyReads = 0;
++    for (const row of toRaw(wrapper.vm.allGridImages)) {
++      const id = toRaw(row).id;
++      Object.defineProperty(toRaw(row), "id", {
++        enumerable: true,
++        get() {
++          if (isReactive(this)) proxyReads += 1;
++          return id;
++        },
++      });
++    }
++    wrapper.vm.selectedImageIds = [1201];
++    proxyReads = 0;
++
++    grid.openSelectedStack();
++    expect(proxyReads).toBe(0);
++
++    await flushPromises();
++    expect([...grid.expandedStackIds]).toEqual(["22"]);
++    expect(shownIds()).toEqual(liveIds());
++  });
++});
+diff --git a/frontend/src/components/views/ImageGridTagEditRefresh.test.js b/frontend/src/components/views/ImageGridTagEditRefresh.test.js
+index 5ea6198b1..8cef61443 100644
+--- a/frontend/src/components/views/ImageGridTagEditRefresh.test.js
++++ b/frontend/src/components/views/ImageGridTagEditRefresh.test.js
+@@ -2,7 +2,8 @@
+ // the whole grid (#3332). The grid hears of it through the backend's
+ // origin-stamped tags_changed event, and refetches only when a tag filter can
+ // change what it shows: the filter strip's tags, or the hidden-tag filter.
+-// A descriptions_changed event re-reads only a few cards, never a bulk batch.
++// A descriptions_changed event asks once for the cards on screen it names, never
++// for a bulk batch.
+ 
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { mount } from "@vue/test-utils";
+@@ -10,6 +11,7 @@ import { setActivePinia, createPinia } from "pinia";
+ import { ref } from "vue";
+ 
+ import { useFilterStore } from "../../stores/useFilterStore.js";
++import { useSortStore } from "../../stores/useSortStore.js";
+ import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
+ import { useWsStore } from "../../stores/useWsStore.js";
+ 
+@@ -244,29 +246,164 @@ describe("a re-read that changes what the grid shows", () => {
+ });
+ 
+ describe("a descriptions_changed event", () => {
+-  // Cards show no description, so a bulk event (a reset of the whole
+-  // selection, a folder's sidecar read-in) must not read every card again.
+-  async function metadataReadsAfter(eventIds) {
++  // Cards show no caption, but in an import this event is the first news an
++  // open grid gets of the faces, the crop and the problem mark found before it.
++  // They come with the thumbnail request, one for the named cards on screen.
++  const range = (from, to) =>
++    Array.from({ length: to - from }, (_, i) => from + i);
++
++  async function openGrid(cards) {
++    apiPost.mockImplementation((url, body) =>
++      Promise.resolve({
++        data: Object.fromEntries(
++          (body?.ids ?? []).map((id) => [
++            id,
++            { thumbnail: `/t/${id}.webp?v=1`, faces: [{ id: `face-${id}` }] },
++          ]),
++        ),
++      }),
++    );
+     const wrapper = mountGrid();
+     await vi.advanceTimersByTimeAsync(3000);
+-    wrapper.vm.allGridImages = eventIds.map((id) => ({ id }));
++    wrapper.vm.allGridImages = cards;
++    await showFrom(wrapper, 0);
++    return wrapper;
++  }
++
++  // Scroll so that slot `start` is on screen, and let its cards load.
++  async function showFrom(wrapper, start) {
++    wrapper.vm.visibleStart = start;
++    wrapper.vm.visibleEnd = start + 40;
++    await wrapper.vm.$nextTick();
++    wrapper.vm.updateVisibleThumbnails();
++    await vi.advanceTimersByTimeAsync(400);
++  }
++
++  const cards = (n) => range(0, n).map((idx) => ({ id: idx + 1, idx }));
++
++  // The metadata reads and the thumbnail requests that `act` sends.
++  async function requestsDuring(act) {
+     apiGet.mockClear();
+-    useWsStore().wsDescriptionUpdate = { key: 1, pictureIds: eventIds };
+-    await vi.advanceTimersByTimeAsync(100);
+-    const reads = apiGet.mock.calls.filter(([url]) =>
+-      /^\/pictures\/\d+\/metadata/.test(String(url ?? "")),
+-    ).length;
+-    wrapper.unmount();
+-    return reads;
++    apiPost.mockClear();
++    await act();
++    await vi.advanceTimersByTimeAsync(400);
++    return {
++      metadata: apiGet.mock.calls
++        .map(([url]) => /^\/pictures\/(\d+)\/metadata/.exec(String(url ?? "")))
++        .filter(Boolean)
++        .map((match) => Number(match[1])),
++      thumbnails: apiPost.mock.calls
++        .filter(([url]) => url === "/pictures/thumbnails")
++        .map(([, body]) => body.ids.map(Number)),
++    };
+   }
+ 
+-  const ids = (n) => Array.from({ length: n }, (_, i) => i + 1);
++  let eventKey = 0;
++  const describeEvent = (pictureIds) => async () => {
++    useWsStore().wsDescriptionUpdate = { key: ++eventKey, pictureIds };
++  };
++
++  it.each([
++    ["one card", [5]],
++    ["two cards", [5, 6]],
++    ["a batch of cards", range(1, 33)],
++  ])("asks once for %s on screen, and for no other", async (_, named) => {
++    const wrapper = await openGrid(cards(200));
++    const sent = await requestsDuring(describeEvent(named));
++
++    expect(sent).toEqual({ metadata: [], thumbnails: [named] });
++    wrapper.unmount();
++  });
++
++  it("asks again for a card it names while an answer is on its way", async () => {
++    const wrapper = await openGrid(cards(200));
++    const sent = await requestsDuring(async () => {
++      let answer;
++      apiPost.mockImplementationOnce(
++        () => new Promise((resolve) => (answer = resolve)),
++      );
++      await describeEvent([8, 10])();
++      await vi.advanceTimersByTimeAsync(10);
++      await describeEvent([9])();
++      await vi.advanceTimersByTimeAsync(10);
++      // Read before the second event, so without the face it is about.
++      answer({ data: { 9: { thumbnail: "/t/9.webp?v=1", faces: [] } } });
++    });
++
++    expect(sent.thumbnails).toEqual([[8, 9, 10], [9]]);
++    expect(wrapper.vm.allGridImages[8].faces).toEqual([{ id: "face-9" }]);
++    wrapper.unmount();
++  });
++
++  it("puts the faces found since the last read on the card", async () => {
++    const wrapper = await openGrid(cards(200));
++    wrapper.vm.allGridImages[2].faces = [];
++    await requestsDuring(describeEvent([3]));
+ 
+-  it("re-reads each card it names when it names a few", async () => {
+-    expect(await metadataReadsAfter(ids(3))).toBe(3);
++    expect(wrapper.vm.allGridImages[2].faces).toEqual([{ id: "face-3" }]);
++    wrapper.unmount();
+   });
+ 
+-  it("re-reads no card when it names more than fifty", async () => {
+-    expect(await metadataReadsAfter(ids(51))).toBe(0);
++  it("leaves a card off screen until it is scrolled to", async () => {
++    const wrapper = await openGrid(cards(400));
++    await showFrom(wrapper, 300);
++    await showFrom(wrapper, 0);
++
++    const sent = await requestsDuring(describeEvent([311]));
++    expect(sent).toEqual({ metadata: [], thumbnails: [] });
++
++    const back = await requestsDuring(() => showFrom(wrapper, 300));
++    expect(back.thumbnails.flat()).toContain(311);
++    wrapper.unmount();
++  });
++
++  // The value these sorts print on a card comes with the card's own read only.
++  it.each([
++    "SMART_SCORE",
++    "TEXT_CONTENT",
++    "TAG_UNCERTAINTY",
++    "ANOMALY_TAG_UNCERTAINTY",
++  ])("reads each card it names when sorted by %s", async (sort) => {
++    const wrapper = await openGrid(cards(200));
++    useSortStore().selectedSort = sort;
++    await vi.advanceTimersByTimeAsync(3000);
++    wrapper.vm.allGridImages = cards(200);
++    const sent = await requestsDuring(describeEvent([1, 2, 3]));
++
++    expect(sent.metadata).toEqual([1, 2, 3]);
++    wrapper.unmount();
++  });
++
++  it("reads a card that holds a caption, so the old one does not stay", async () => {
++    const [first, second, ...rest] = cards(200);
++    const wrapper = await openGrid([
++      first,
++      { ...second, description: "an old caption" },
++      ...rest,
++    ]);
++    const sent = await requestsDuring(describeEvent([1, 2, 3]));
++
++    expect(sent.metadata).toEqual([2]);
++    wrapper.unmount();
++  });
++
++  it("asks for no other card when it names that one again", async () => {
++    const [first, second, ...rest] = cards(200);
++    const held = { ...second, description: "a caption" };
++    const wrapper = await openGrid([first, held, ...rest]);
++
++    for (let event = 0; event < 3; event += 1) {
++      const sent = await requestsDuring(describeEvent([2]));
++      expect(sent).toEqual({ metadata: [2], thumbnails: [[2]] });
++    }
++    wrapper.unmount();
++  });
++
++  it("asks for nothing when it names more than fifty", async () => {
++    const wrapper = await openGrid(cards(200));
++    const sent = await requestsDuring(describeEvent(range(1, 52)));
++
++    expect(sent).toEqual({ metadata: [], thumbnails: [] });
++    wrapper.unmount();
+   });
+ });
+diff --git a/frontend/src/components/views/Lightbox.vue b/frontend/src/components/views/Lightbox.vue
+index d05797bad..5b628693c 100644
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -2320,7 +2320,7 @@ const lightboxStackReloadToken = ref(0);
+ // reconcile so the now-non-matching picture leaves the grid. The currently
+ // displayed card stays fresh independently: it lives in `image.value` and is
+ // updated by local edits / fetchLightboxMetadata, not by this snapshot.
+-const frozenAllImages = ref(null);
++const frozenAllImages = shallowRef(null);
+ // Pending id → the picture on screen when this gesture began, for Undo.
+ const pendingDeletes = ref(new Map());
+ const deletePreview = ref(null);
+@@ -2351,14 +2351,14 @@ function liveImages() {
+   const list = Array.isArray(allImages.value) ? allImages.value : [];
+   const ratings = liveRatings.value;
+   if (!ratings.size) return list;
+-  return list.map((item) => {
++  return rawRows(list).map((item) => {
+     const changed = ratings.get(String(item?.id));
+     return changed ? { ...item, ...changed } : item;
+   });
+ }
+ 
+ function captureFrozenAllImages() {
+-  frozenAllImages.value = liveImages().slice();
++  frozenAllImages.value = rawRows(liveImages());
+ }
+ 
+ const allImageById = computed(() => {
+@@ -2447,7 +2447,7 @@ function setLightboxImageById(nextId) {
+     // one, so re-capture it: the filmstrip and next/prev must agree with what
+     // is on screen. Without this the move is a silent no-op and the lightbox
+     // stays on the old picture.
+-    const live = (Array.isArray(allImages.value) ? allImages.value : []).find(
++    const live = rawRows(allImages.value).find(
+       (item) => item?.id != null && String(item.id) === nextIdKey,
+     );
+     if (live) {
+@@ -3613,7 +3613,7 @@ watch(
+       if (!open.value || image.value?.id == null) return false;
+       const key = String(image.value.id);
+       if (allImageById.value.has(key)) return true;
+-      return (Array.isArray(allImages.value) ? allImages.value : []).some(
++      return rawRows(allImages.value).some(
+         (item) => item?.id != null && String(item.id) === key,
+       );
+     },
+@@ -8857,7 +8857,7 @@ function handleDescriptionUpdate(imageId, newDescription) {
+     image.value = { ...image.value, description: newDescription };
+   }
+   if (Array.isArray(allImages.value)) {
+-    const idx = allImages.value.findIndex(
++    const idx = rawRows(allImages.value).findIndex(
+       (img) => img && String(img.id) === String(imageId),
+     );
+     if (idx !== -1) {
+diff --git a/frontend/src/components/views/LightboxFilmstripRatings.test.js b/frontend/src/components/views/LightboxFilmstripRatings.test.js
+index a356ccc3f..7c3cc33ce 100644
+--- a/frontend/src/components/views/LightboxFilmstripRatings.test.js
++++ b/frontend/src/components/views/LightboxFilmstripRatings.test.js
+@@ -11,7 +11,7 @@ vi.mock("vuetify/components", async () => {
+ 
+ import { enableAutoUnmount, mount } from "@vue/test-utils";
+ import { createPinia, setActivePinia } from "pinia";
+-import { watch } from "vue";
++import { isReactive, ref, watch } from "vue";
+ 
+ import Lightbox from "./Lightbox.vue";
+ import LightboxFilmstrip from "./LightboxFilmstrip.vue";
+@@ -328,6 +328,59 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
+     expect(rail(wrapper).props("score")).toBe(5);
+   });
+ 
++  // Opening the viewer copied the grid's whole list through one reactive proxy
++  // per row, and each star or heart did it again.
++  it("opens and rates without reading every row through its proxy", async () => {
++    async function proxiedReads(n) {
++      let reads = 0;
++      const through = (one) => {
++        if (isReactive(one)) reads += 1;
++      };
++      const rows = Array.from({ length: n }, (_, i) => ({
++        get id() {
++          through(this);
++          return i + 1;
++        },
++        tags: [],
++        score: 2,
++      }));
++      // Taking a row out of the reactive list makes its proxy: that counts too.
++      rows.forEach((row, i) =>
++        Object.defineProperty(rows, i, {
++          get() {
++            through(this);
++            return row;
++          },
++        }),
++      );
++      const during = {};
++      const count = async (name, act) => {
++        reads = 0;
++        await act();
++        during[name] = reads;
++      };
++      // The grid hands its own reactive list down. Counted from a second
++      // opening: mounting makes the test library itself read every row once.
++      const wrapper = await openOn(1, ref(rows).value);
++      await wrapper.setProps({ open: false });
++      await count("open", async () => {
++        await wrapper.setProps({ open: true });
++        await flush();
++        await flush();
++      });
++      await count("star", () => rate(wrapper, 1, 5));
++      await count("heart", async () => {
++        strip(wrapper).vm.$emit("toggle-favourite", item(wrapper, 2));
++        await flush();
++      });
++      expect(item(wrapper, 1).rating).toBe(5);
++      expect(rail(wrapper).props("score")).toBe(5);
++      expect(item(wrapper, 2).favourite).toBe(true);
++      return during;
++    }
++    expect(await proxiedReads(200)).toEqual(await proxiedReads(20));
++  });
++
+   it("refuses a locked picture, but not its heart", async () => {
+     const locks = useLockedSetsStore();
+     vi.spyOn(locks, "isLocked").mockImplementation((id) => id === 2);
+diff --git a/frontend/src/composables/useStackOrdering.js b/frontend/src/composables/useStackOrdering.js
+index a142fd377..a111c9c20 100644
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -270,14 +270,14 @@ export function useStackOrdering(
+   // ── Expand/collapse helpers ───────────────────────────────────────────────
+   function getRenderedStackMemberIds(stackId) {
+     if (!stackId) return [];
+-    return allGridImages.value
++    return rawRows(allGridImages.value)
+       .filter((item) => getPictureStackId(item) === stackId && item?.id != null)
+       .map((item) => String(item.id));
+   }
+ 
+   function getLocalStackMembers(stackId, rows = lastFetchedGridImages.value) {
+     if (!stackId) return [];
+-    const source = Array.isArray(rows) ? rows : [];
++    const source = rawRows(rows);
+     if (!source.length) return [];
+     // An open stack is laid out in its own order, cover first, under any sort:
+     // the sort places the stack, the stack orders its members. That is the
+@@ -375,7 +375,7 @@ export function useStackOrdering(
+ 
+   function insertExpandedStackMembers(stackId, fallbackCount) {
+     if (!stackId) return 0;
+-    const items = allGridImages.value.slice();
++    const items = rawRows(allGridImages.value);
+     if (!items.length) return 0;
+     const headerIndex = items.findIndex(
+       (item) => getPictureStackId(item) === stackId,
+@@ -401,7 +401,7 @@ export function useStackOrdering(
+     );
+     if (filteredHeaderIndex === -1) return 0;
+     const existingById = new Map(
+-      allGridImages.value
++      items
+         .filter((img) => img && img.id != null)
+         .map((img) => [getPictureId(img.id), img]),
+     );
+@@ -470,7 +470,7 @@ export function useStackOrdering(
+ 
+   function removeExpandedStackMembers(stackId) {
+     if (!stackId) return;
+-    const items = allGridImages.value.slice();
++    const items = rawRows(allGridImages.value);
+     if (!items.length) return;
+     const headerIndex = items.findIndex(
+       (item) => getPictureStackId(item) === stackId,
+@@ -791,7 +791,7 @@ export function useStackOrdering(
+ 
+     const toLoad = [];
+     for (const stackId of expanded) {
+-      const headerIndex = allGridImages.value.findIndex(
++      const headerIndex = rawRows(allGridImages.value).findIndex(
+         (item) => getPictureStackId(item) === stackId,
+       );
+       if (headerIndex === -1) {
+@@ -865,7 +865,7 @@ export function useStackOrdering(
+     if (!pending.length) return;
+     for (const stackId of pending) {
+       if (!expandedStackIds.value.has(stackId)) continue;
+-      const headerIndex = allGridImages.value.findIndex(
++      const headerIndex = rawRows(allGridImages.value).findIndex(
+         (item) => getPictureStackId(item) === stackId,
+       );
+       if (headerIndex === -1) continue;
+@@ -888,7 +888,9 @@ export function useStackOrdering(
+   }
+ 
+   async function expandAllStacks() {
+-    const autoIds = collectExpandableStackIds(lastFetchedGridImages.value);
++    const autoIds = collectExpandableStackIds(
++      rawRows(lastFetchedGridImages.value),
++    );
+     expandedStackIds.value = new Set(autoIds);
+     rebuildGridImagesFromLastFetch();
+     await refreshExpandedStacksAfterFetch();
+@@ -900,7 +902,7 @@ export function useStackOrdering(
+    */
+   function closeAndDeselectHidden(close) {
+     const gridIds = () =>
+-      new Set(allGridImages.value.map((img) => String(img?.id)));
++      new Set(rawRows(allGridImages.value).map((img) => String(img?.id)));
+     const before = gridIds();
+     close();
+     const after = gridIds();
+@@ -1047,7 +1049,7 @@ export function useStackOrdering(
+ 
+   function buildStackReorderDragState(sourceId) {
+     if (!sourceId) return null;
+-    const source = allGridImages.value.find(
++    const source = rawRows(allGridImages.value).find(
+       (item) => item?.id != null && String(item.id) === String(sourceId),
+     );
+     if (!source) return null;
+@@ -1065,7 +1067,7 @@ export function useStackOrdering(
+   const gridImageById = computed(
+     () =>
+       new Map(
+-        allGridImages.value
++        rawRows(allGridImages.value)
+           .filter((item) => item?.id != null)
+           .map((item) => [String(item.id), item]),
+       ),
+@@ -1200,7 +1202,7 @@ export function useStackOrdering(
+   }
+ 
+   function applyStackOrderLocal(stackId, orderedIds) {
+-    const items = allGridImages.value.slice();
++    const items = rawRows(allGridImages.value);
+     const stackItems = items.filter(
+       (item) => getPictureStackId(item) === stackId && item?.id != null,
+     );
+@@ -1227,9 +1229,7 @@ export function useStackOrdering(
+     expandedStackMembers.value = nextMembers;
+ 
+     const nextFetched = applyStackOrderToList(
+-      Array.isArray(lastFetchedGridImages.value)
+-        ? lastFetchedGridImages.value.slice()
+-        : [],
++      rawRows(lastFetchedGridImages.value),
+       stackId,
+       orderedMembers,
+     );
+@@ -1318,7 +1318,7 @@ export function useStackOrdering(
+     const targetId = String(img.id);
+     if (sourceId === targetId) return;
+ 
+-    const stackItems = allGridImages.value.filter(
++    const stackItems = rawRows(allGridImages.value).filter(
+       (item) => getPictureStackId(item) === stackId && item?.id != null,
+     );
+     const currentIds = stackItems.map((item) => String(item.id));
+@@ -1350,7 +1350,7 @@ export function useStackOrdering(
+     const result = new Map();
+     if (!expandedStackIds.value.size) return result;
+     const byStack = new Map();
+-    for (const img of allGridImages.value) {
++    for (const img of rawRows(allGridImages.value)) {
+       const stackId = getPictureStackId(img);
+       if (!stackId || img?.id == null) continue;
+       if (!expandedStackIds.value.has(stackId)) continue;
+@@ -1401,7 +1401,7 @@ export function useStackOrdering(
+    * @returns {boolean} whether anything moved.
+    */
+   function moveStackMember(pictureId, where) {
+-    const img = allGridImages.value.find(
++    const img = rawRows(allGridImages.value).find(
+       (item) => item?.id != null && String(item.id) === String(pictureId),
+     );
+     const place = getOpenStackPlace(img);
+@@ -1481,7 +1481,7 @@ export function useStackOrdering(
+     let restacked = false;
+     try {
+       await keepViewAnchored(() => {
+-        lastFetchedGridImages.value = (lastFetchedGridImages.value || []).map(
++        lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).map(
+           (img) => {
+             const place = placeById.get(getPictureId(img?.id));
+             if (!place) return img;
+@@ -1503,7 +1503,7 @@ export function useStackOrdering(
+     }
+     const streaming =
+       imagesLoading.value ||
+-      (allGridImages.value || []).some((img) => img?.id == null);
++      rawRows(allGridImages.value).some((img) => img?.id == null);
+     const sort = String(sortStore.selectedSort || "").toUpperCase();
+     return (
+       folded === placeById.size &&
+@@ -1519,9 +1519,7 @@ export function useStackOrdering(
+       ? selectedImageIds.value
+       : [];
+     if (!ids.length) return;
+-    const gridImages = Array.isArray(allGridImages.value)
+-      ? allGridImages.value
+-      : [];
++    const gridImages = rawRows(allGridImages.value);
+     const gridIndexById = new Map(
+       gridImages.map((img, i) => [String(img?.id), i]),
+     );
+@@ -1559,7 +1557,7 @@ export function useStackOrdering(
+           if (!Array.isArray(idsToRemove) || !idsToRemove.length) return;
+           await removeStackMembers(stackId, idsToRemove);
+           const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
+-          allGridImages.value = allGridImages.value.map((img) => {
++          allGridImages.value = rawRows(allGridImages.value).map((img) => {
+             if (!img || !removed.has(getPictureId(img.id))) return img;
+             return {
+               ...img,
+@@ -1643,7 +1641,7 @@ export function useStackOrdering(
+     try {
+       await removeStackMembers(stackId, idsToRemove);
+       const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
+-      allGridImages.value = allGridImages.value.map((img) => {
++      allGridImages.value = rawRows(allGridImages.value).map((img) => {
+         if (!img || !removed.has(getPictureId(img.id))) {
+           return img;
+         }
+@@ -1697,7 +1695,7 @@ export function useStackOrdering(
+     const source = Array.isArray(lastFetchedGridImages.value)
+       ? lastFetchedGridImages.value
+       : allGridImages.value;
+-    const images = Array.isArray(source) ? source : [];
++    const images = rawRows(source);
+     const imageById = new Map(
+       images
+         .filter((img) => img && img.id != null)
+diff --git a/frontend/src/composables/useStackOrdering.test.js b/frontend/src/composables/useStackOrdering.test.js
+index 7ce84d61b..b81645172 100644
+--- a/frontend/src/composables/useStackOrdering.test.js
++++ b/frontend/src/composables/useStackOrdering.test.js
+@@ -3,7 +3,7 @@
+ // all known to be on screen must offer no order at all.
+ 
+ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+-import { ref } from "vue";
++import { isReactive, ref } from "vue";
+ import { setActivePinia, createPinia } from "pinia";
+ 
+ vi.mock("../api/stacks", () => ({
+@@ -17,7 +17,9 @@ vi.mock("../api/stacks", () => ({
+ import { useStackOrdering } from "./useStackOrdering.js";
+ import {
+   createStack,
++  getStack,
+   listStackPictures,
++  removeStackMembers,
+   setStackMemberPosition,
+ } from "../api/stacks";
+ import { useSortStore } from "../stores/useSortStore";
+@@ -53,8 +55,11 @@ function makeStack(
+   const callbacks = new Proxy(
+     {},
+     {
+-      get: (_, name) =>
+-        name === "debouncedFetchAllGridImages" ? refetch : vi.fn(() => []),
++      get: (_, name) => {
++        if (name === "debouncedFetchAllGridImages") return refetch;
++        if (name === "keepViewAnchored") return async (change) => change();
++        return vi.fn(() => []);
++      },
+     },
+   );
+   const stack = useStackOrdering(deps, {}, vi.fn(), callbacks);
+@@ -583,6 +588,174 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
+   });
+ });
+ 
++// Opening or closing one stack read every row of the grid through its reactive
++// proxy about ten times, which took over a second on a large library.
++describe("useStackOrdering: a stack action does not walk the grid's proxies", () => {
++  const TILE = member(1, 0, { stackCount: 3 });
++
++  /** A grid of `n` loose cards with stack 7's tile in the middle, on screen. */
++  function countingStack(n) {
++    const reads = { proxied: 0 };
++    const loose = (i) => ({
++      get id() {
++        if (isReactive(this)) reads.proxied += 1;
++        return 100 + i;
++      },
++      get stack_id() {
++        if (isReactive(this)) reads.proxied += 1;
++        return null;
++      },
++      // The first two are one likeness group.
++      stack_index: i < 2 ? 5 : null,
++      idx: null,
++    });
++    const cards = Array.from({ length: n }, (_, i) => loose(i));
++    const fetched = [...cards];
++    cards.splice(n / 2, 0, { ...TILE });
++    fetched.splice(n / 2, 0, member(1, 0), member(2, 1), member(3, 2));
++    const stack = makeStack(cards, fetched, {
++      visibleStart: ref(n / 2 - 2),
++      visibleEnd: ref(n / 2 + 2),
++    });
++    stack.expandedStackIds.value = new Set();
++    return { stack, reads };
++  }
++
++  async function readsWhile(n, { setUp, run }) {
++    const { stack, reads } = countingStack(n);
++    await setUp?.(stack);
++    reads.proxied = 0;
++    await run(stack);
++    return reads.proxied;
++  }
++
++  // Where an open stack's cards say they are: every one reads it on a render.
++  const place = (stack, id) => stack.getOpenStackPlace(member(id))?.position;
++
++  const open = async (stack) => {
++    await stack.toggleStackExpand(TILE);
++    expect(place(stack, 3)).toBe(2);
++  };
++  const close = async (stack) => {
++    await stack.toggleStackExpand(TILE);
++    expect(place(stack, 3)).toBeUndefined();
++  };
++  const select = (ids) => async (stack) => {
++    await open(stack);
++    stack.selection.value = ids;
++  };
++  const carrying = (id) => ({
++    dataTransfer: {
++      types: ["application/json"],
++      files: [],
++      effectAllowed: "move",
++      getData: () => JSON.stringify({ type: "image-ids", imageIds: [id] }),
++    },
++    preventDefault: vi.fn(),
++    stopPropagation: vi.fn(),
++  });
++
++  const actions = {
++    opening: { run: open },
++    closing: { setUp: open, run: close },
++    "opening every stack": {
++      run: async (stack) => {
++        await stack.expandAllStacks();
++        expect(place(stack, 3)).toBe(2);
++      },
++    },
++    "loading an open stack scrolled into view": {
++      setUp: (stack) => {
++        stack.expandedStackIds.value = new Set(["7"]);
++      },
++      run: async (stack) => {
++        await stack.loadExpandedStacksInView();
++        expect(place(stack, 3)).toBe(2);
++      },
++    },
++    "refreshing the open stacks after a grid read": {
++      setUp: open,
++      run: async (stack) => {
++        await stack.refreshExpandedStacksAfterFetch();
++        expect(place(stack, 3)).toBe(2);
++      },
++    },
++    "moving a member": {
++      setUp: open,
++      run: (stack) => {
++        stack.moveStackMember(3, "cover");
++        expect(place(stack, 3)).toBe(0);
++      },
++    },
++    "dropping a member in its stack": {
++      setUp: open,
++      run: (stack) => {
++        stack.handleStackReorderDrop(member(1, 0), carrying(3));
++        expect(place(stack, 3)).toBe(0);
++      },
++    },
++    "dragging a picture over a stack": {
++      run: (stack) => {
++        stack.handleStackReorderDragOver(TILE, carrying(100));
++        expect(stack.stackAddHoverId.value).toBe("1");
++      },
++    },
++    "stacking a selection": {
++      setUp: select([100, 101]),
++      run: async (stack) => {
++        createStack.mockResolvedValueOnce({ id: 9, picture_ids: [100, 101] });
++        await stack.createStackFromSelection();
++        expect(stack.grid.value[0].stack_id).toBe(9);
++      },
++    },
++    "stacking a likeness group": {
++      setUp: (stack) => {
++        useSortStore().selectedSort = "LIKENESS_GROUPS";
++        stack.selection.value = [100];
++      },
++      run: async (stack) => {
++        createStack.mockResolvedValueOnce({ id: 9, picture_ids: [100, 101] });
++        await stack.createStacksFromSelectedGroups();
++        expect(createStack).toHaveBeenLastCalledWith([100, 101]);
++        expect(stack.grid.value[0].stack_id).toBe(9);
++      },
++    },
++    "taking a member out": {
++      setUp: select([3]),
++      run: async (stack) => {
++        await stack.removeSelectedFromStack();
++        expect(removeStackMembers).toHaveBeenLastCalledWith("7", [3]);
++        expect(stack.refetch).toHaveBeenCalled();
++      },
++    },
++    "taking a stack apart": {
++      setUp: select([1]),
++      run: async (stack) => {
++        getStack.mockResolvedValueOnce({ picture_ids: [1, 2, 3] });
++        await stack.dissolveSelectedStacks();
++        expect(removeStackMembers).toHaveBeenLastCalledWith("7", [1, 2, 3]);
++        expect(place(stack, 3)).toBeUndefined();
++      },
++    },
++  };
++
++  it.each(Object.entries(actions))(
++    "%s reads as few row proxies in 200 rows as in 20",
++    async (_name, action) => {
++      expect(await readsWhile(200, action)).toBe(await readsWhile(20, action));
++    },
++  );
++
++  it("numbers every card's place again on opening and on closing", async () => {
++    const { stack } = countingStack(20);
++    const places = () => stack.grid.value.map((img) => img.idx);
++    await open(stack);
++    expect(places()).toEqual(Array.from({ length: 23 }, (_, i) => i));
++    await close(stack);
++    expect(places()).toEqual(Array.from({ length: 21 }, (_, i) => i));
++  });
++});
++
+ // Changing the thumbnail size on a large stacked library stalled for tens of
+ // seconds (#3662). Every stacked card reads the stack colours while it renders,
+ // and the colour map depended on each row of the grid, so every thumbnail that
