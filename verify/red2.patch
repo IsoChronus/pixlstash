@@ -1,0 +1,11 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -944,7 +944,7 @@
+     """
+     return float(
+         _holds_query_words(
+-            description_caption_content(description), query, _DESCRIPTION_STOPWORDS
++            description_caption_content(description), query
+         )
+     )
+ 
