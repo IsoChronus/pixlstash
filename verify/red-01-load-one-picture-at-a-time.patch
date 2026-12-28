@@ -1,0 +1,11 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -2342,7 +2342,7 @@
+         picture no longer exists. *rows* maps each model the batch's facets need
+         to the picture's rows, by the column :data:`_FACET_ROWS` names.
+     """
+-    for batch in chunked(list((state or {}).items())):
++    for batch in chunked(list((state or {}).items()), 1):
+         scope = scope_id_subquery(
+             session,
+             [int(picture_id) for picture_id, _ in batch],

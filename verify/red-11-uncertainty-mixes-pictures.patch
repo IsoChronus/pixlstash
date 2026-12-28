@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/service/tag_prediction_utils.py
++++ b/pixlstash/utils/service/tag_prediction_utils.py
+@@ -79,7 +79,7 @@
+         for picture_id, tag, confidence in predictions:
+             if tag is None or tag.strip().lower() not in PENALISED_TAG_SET:
+                 continue
+-            if (picture_id, tag) in applied_tags:
++            if applied_tags:
+                 scores[picture_id].append(1.0 - float(confidence))
+             else:
+                 scores[picture_id].append(float(confidence))

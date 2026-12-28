@@ -1,0 +1,12 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -3176,7 +3176,9 @@
+     ).all():
+         picture_id = str(int(row_id))
+         members = projects[picture_id]
++        alive = _alive_ids(session, Project)
+         main = kept[picture_id].get(FACET_PROJECT_ID, current)
++        session.exec(select(Picture.id).where(Picture.id == row_id)).all()
+         if main in members:
+             continue
+         # A deleted one stays: writing it reports the skip and falls back.

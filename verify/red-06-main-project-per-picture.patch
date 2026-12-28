@@ -1,0 +1,20 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -2786,7 +2786,16 @@
+                 and FACET_PROJECT_ID not in facets
+                 and picture.project_id is not None
+             ):
+-                main_project_gone = picture.project_id not in rows[PictureProjectMember]
++                main_project_gone = (
++                    session.exec(
++                        select(PictureProjectMember.project_id).where(
++                            PictureProjectMember.picture_id == picture_id,
++                            PictureProjectMember.project_id
++                            == picture.project_id,
++                        )
++                    ).first()
++                    is None
++                )
+             if main_project_gone:
+                 # The rule of `picture_fallback_project_id`, on the loaded rows.
+                 fallback_id = min(rows[PictureProjectMember], default=None)

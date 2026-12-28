@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/service/tag_prediction_utils.py
++++ b/pixlstash/utils/service/tag_prediction_utils.py
+@@ -48,7 +48,7 @@
+     session: Session, picture_ids: Iterable[int]
+ ) -> None:
+     """:func:`recompute_anomaly_tag_uncertainty` for many pictures, in batches."""
+-    for batch in chunked(sorted(set(picture_ids))):
++    for batch in chunked(sorted(set(picture_ids)), 1):
+         # Built-in tagger rows only (see
+         # :func:`~pixlstash.db_models.tag_prediction.feeds_anomaly_score`): raw
+         # confidences are not comparable across models, so letting a tagger

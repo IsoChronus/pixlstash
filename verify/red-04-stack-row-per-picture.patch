@@ -1,0 +1,11 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -1734,7 +1734,7 @@
+     stack_id = stack.get("id")
+     if stack_id is not None:
+         stack_id = int(stack_id)
+-        if stack_id not in present_stack_ids:
++        if session.get(PictureStack, stack_id) is None:
+             # The stack was dissolved by the operation being undone; recreate the
+             # row under its original id so the restored pointer stays valid. The
+             # flush inserts it before it writes the pointer, because

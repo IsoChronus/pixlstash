@@ -1,0 +1,13 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -2522,7 +2522,9 @@
+     current_rows = _current_set_rows(session, state)
+     for picture_id_raw, facets in (state or {}).items():
+         picture_id = int(picture_id_raw)
+-        current = current_rows.get(picture_id)
++        current = _current_set_rows(
++            session, {picture_id_raw: facets}
++        ).get(picture_id)
+         if current is None:
+             continue
+         set_ids = facets.get(FACET_SETS)

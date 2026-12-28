@@ -1,0 +1,11 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -2545,7 +2545,7 @@
+     # A restored rating resets smart scores when it moves the scorer's anchor
+     # lists, exactly as the forward rating write does (#2875).
+     restores_a_rating = any(FACET_SCORE in (f or {}) for f in (state or {}).values())
+-    alive_ids = cache(partial(_alive_ids, session))
++    alive_ids = partial(_alive_ids, session)
+     present_stack_ids = _present_stack_ids(session, state)
+     hand_edits: dict[int, dict[str, list[int]]] = {}
+     with (

@@ -1,0 +1,10 @@
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -1831,7 +1831,6 @@
+             free = [picture_id for picture_id in members if picture_id not in written]
+             previous = {pid: picture.stack_position for pid, picture in members.items()}
+             order = _stack_order(free, [(pos, pid) for pid, pos in written.items()])
+-            order.sort(key=lambda picture_id: members[picture_id].deleted)
+             for index, picture_id in enumerate(order):
+                 picture = members[picture_id]
+                 if picture.stack_position != index:
