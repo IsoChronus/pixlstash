@@ -1,0 +1,10 @@
+--- a/pixlstash/utils/service/caption_utils.py
++++ b/pixlstash/utils/service/caption_utils.py
+@@ -537,7 +537,6 @@
+         if (
+             rf.sync_descriptions
+             and not is_description_sentinel(pic_db.description)
+-            and (description or description_edited)
+         ):
+             target = writeback_target(
+                 image_path,
