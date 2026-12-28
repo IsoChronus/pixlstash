@@ -1,0 +1,12 @@
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -438,8 +438,7 @@
+         with self._lock:
+             self._holds[owner] = (until, gpu_only)
+             if gpu_only:
+-                # The sweep under way may still have a finder that depends on one.
+-                self._forget_gpu_exhaustion()
++                pass
+         self._wake.set()
+ 
+     def release(self, owner: str) -> None:

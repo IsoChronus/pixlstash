@@ -1,0 +1,12 @@
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -577,8 +577,7 @@
+             finders = list(self._task_finders)
+             order_idx = self._finder_order_idx
+             if gpu_held:
+-                # Again: one that was searching when the hold began has answered.
+-                self._forget_gpu_exhaustion()
++                pass
+         if not finders:
+             return False
+ 
