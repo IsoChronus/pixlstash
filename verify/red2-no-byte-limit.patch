@@ -1,0 +1,13 @@
+diff --git a/pixlstash/tasks/face_model_refresh_task.py b/pixlstash/tasks/face_model_refresh_task.py
+index 051e83874..aca0b71b7 100644
+--- a/pixlstash/tasks/face_model_refresh_task.py
++++ b/pixlstash/tasks/face_model_refresh_task.py
+@@ -383,7 +383,7 @@ class FaceModelRefreshTask(BaseTask):
+             if (
+                 len(units) >= self._DETECT_BATCH_IMAGES
+                 or sum(img.nbytes for _pic, _fi, img, _inv in units)
+-                >= self._DETECT_BATCH_BYTES
++                >= float("inf")
+             ):
+                 self._detect_chunk(units, faces_by_picture)
+                 # Both hold frames, which have to go before the next ones load.

@@ -1,0 +1,13 @@
+diff --git a/pixlstash/tasks/face_model_refresh_task.py b/pixlstash/tasks/face_model_refresh_task.py
+index 051e83874..0d7258916 100644
+--- a/pixlstash/tasks/face_model_refresh_task.py
++++ b/pixlstash/tasks/face_model_refresh_task.py
+@@ -425,8 +425,6 @@ class FaceModelRefreshTask(BaseTask):
+                 exc,
+                 exc_info=True,
+             )
+-            for pic, _fi, _img, _inv in chunk:
+-                faces_by_picture.pop(pic.id, None)
+             return
+         for (pic, frame_index, img, inv_scale), dets in zip(chunk, detections):
+             faces_by_picture[pic.id].extend(
