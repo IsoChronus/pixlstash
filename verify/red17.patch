@@ -1,0 +1,11 @@
+--- a/pixlstash/services/comfyui_service.py
++++ b/pixlstash/services/comfyui_service.py
+@@ -998,7 +998,7 @@
+         # A list is a wire from another node, whose value is its own.
+         if isinstance(prefix, str):
+             filled = _fill_date_placeholders(prefix, now)
+-            sent["inputs"] = {**inputs, "filename_prefix": filled}
++            inputs["filename_prefix"] = filled
+     return sent
+ 
+ 

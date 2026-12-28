@@ -1,0 +1,11 @@
+--- a/pixlstash/services/comfyui_service.py
++++ b/pixlstash/services/comfyui_service.py
+@@ -979,7 +979,7 @@
+ 
+     def fill(match: re.Match) -> str:
+         kind, colon, date_format = match.group(1).partition(":")
+-        if kind != "date" or not colon:
++        if kind != "date":
+             return match.group()
+         return _DATE_PART_RE.sub(part, date_format)
+ 

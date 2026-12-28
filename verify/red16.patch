@@ -1,0 +1,11 @@
+--- a/pixlstash/services/comfyui_service.py
++++ b/pixlstash/services/comfyui_service.py
+@@ -993,7 +993,7 @@
+     # NaN, which no JSON request can carry: drop it rather than send it back.
+     sent = {key: value for key, value in node.items() if key != "is_changed"}
+     inputs = node.get("inputs")
+-    if node.get("class_type") in _EDITOR_FILLED_PREFIX_CLASSES and inputs:
++    if inputs:
+         prefix = inputs.get("filename_prefix")
+         # A list is a wire from another node, whose value is its own.
+         if isinstance(prefix, str):
