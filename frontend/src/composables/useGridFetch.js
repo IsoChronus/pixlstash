@@ -1375,10 +1375,12 @@ export function useGridFetch(
               batchLimit: FIRST_BATCH,
             }),
           );
-        const earlyFirstReq = _charP.has("face_cluster")
+        let earlyFirstReq = _charP.has("face_cluster")
           ? null
           : requestFirstBatch();
         earlyFirstReq?.catch(() => {});
+        const gridAtSend = allGridImages.value;
+        const ghostsAtSend = operationStore.ghostPictureIds;
 
         // 1. Fast total count - single indexed SQL query.
         const countStartedAt = getNowMs();
@@ -1386,6 +1388,17 @@ export function useGridFetch(
           `stack_leaders_only=true${_charSuffix}${_sortSuffix}${_formatSuffix}${_filterSuffix}`,
         );
         if (fetchAllGridImages.lastRequestId !== requestId) return;
+        // A picture that left while the count was out is still in the early
+        // batch, so the batch is asked for again. A removal replaces the grid's
+        // array, and a move to the Scrapheap replaces the ghosts. An emptied
+        // ghost list says nothing left: a new view drops the last one's ghosts.
+        const ghosts = operationStore.ghostPictureIds;
+        if (
+          allGridImages.value !== gridAtSend ||
+          (ghosts.length && ghosts !== ghostsAtSend)
+        ) {
+          earlyFirstReq = null;
+        }
         fetchPhaseTimings.countMs = Math.max(0, getNowMs() - countStartedAt);
         const total =
           typeof countBody?.count === "number" ? countBody.count : 0;

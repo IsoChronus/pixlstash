@@ -637,6 +637,18 @@ describe("useGridFetch: the first page goes out beside the count", () => {
     expect(unhandled).toEqual([]);
   });
 
+  it("fails the load with the first page's error when only that one fails", async () => {
+    const { grid, held, load } = await startHeldLoad();
+
+    held.page.reject(new Error("page failed"));
+    await settle();
+    held.count.resolve({ count: 3 });
+
+    expect((await load).success).toBe(false);
+    expect(grid.imagesError.value).toBe("page failed");
+    expect(unhandled).toEqual([]);
+  });
+
   it("shows an empty view as empty, whatever the first page answers", async () => {
     const { grid, refs, held, load } = await startHeldLoad();
 
@@ -677,6 +689,49 @@ describe("useGridFetch: the first page goes out beside the count", () => {
     await load;
 
     expect(gridIds(refs)).toEqual([1, 2]);
+  });
+
+  // The first page was read before the picture left, the count after it.
+  it.each([
+    [
+      "removed from the grid",
+      ({ refs }) => (refs.allGridImages.value = [...refs.allGridImages.value]),
+    ],
+    [
+      "moved to the Scrapheap",
+      () => expect(useOperationStore().markGhosted([1])).toBe(true),
+    ],
+  ])(
+    "asks for the first page again when a picture is %s before the count is in",
+    async (_case, leave) => {
+      const { refs, held, load } = await startHeldLoad();
+      held.page.resolve({ pictures: PICS });
+      await settle();
+
+      streamPictures.mockResolvedValueOnce({
+        pictures: [{ id: 2 }, { id: 3 }],
+      });
+      leave({ refs });
+      held.count.resolve({ count: 2 });
+      await load;
+
+      expect(gridIds(refs)).toEqual([2, 3]);
+    },
+  );
+
+  // Opening another view drops the ghosts of an older move to the Scrapheap.
+  it("keeps the first page when only the last view's ghosts go", async () => {
+    const { refs, held, load } = await startHeldLoad(() =>
+      useOperationStore().markGhosted([9]),
+    );
+    held.page.resolve({ pictures: PICS });
+    useOperationStore().dropGhosts();
+    held.count.resolve({ count: 3 });
+    await load;
+
+    expect(useOperationStore().ghostPictureIds).toEqual([]);
+    expect(gridIds(refs)).toEqual([1, 2, 3]);
+    expect(streamPictures).toHaveBeenCalledTimes(1);
   });
 
   it("asks for a Likeness cluster's first page only once its count is in", async () => {
