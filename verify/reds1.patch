@@ -1,0 +1,10 @@
+--- a/pixlstash/ws/broadcaster.py
++++ b/pixlstash/ws/broadcaster.py
+@@ -80,7 +80,6 @@
+             EventType.CHANGED_PICTURES,
+             EventType.PICTURE_IMPORTED,
+             EventType.QUALITY_UPDATED,
+-            EventType.CHANGED_CHARACTERS,
+             EventType.RESTORE_COMPLETED,
+         ):
+             clear_stats_cache()
