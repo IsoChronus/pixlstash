@@ -1,0 +1,11 @@
+--- a/pixlstash/migrations/versions/0177_rescan_webps_for_comfyui_graphs.py
++++ b/pixlstash/migrations/versions/0177_rescan_webps_for_comfyui_graphs.py
+@@ -48,7 +48,7 @@
+         return
+     op.execute(
+         "UPDATE picture SET workflow_hash_version = NULL, comfyui_models = NULL "
+-        "WHERE lower(file_path) LIKE '%.webp' "
++        "WHERE 0 "
+         "AND comfyui_positive_prompt IS NULL "
+         "AND comfyui_models = '[]' "
+         "AND comfyui_loras = '[]'"
