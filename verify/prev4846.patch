@@ -1,0 +1,113 @@
+diff --git a/pixlstash/services/restore/full_restore.py b/pixlstash/services/restore/full_restore.py
+index 2133a54da..c0a2f102b 100644
+--- a/pixlstash/services/restore/full_restore.py
++++ b/pixlstash/services/restore/full_restore.py
+@@ -1207,22 +1207,24 @@ class FullRestoreMixin:
+         return matched
+ 
+     def _permanently_deleted_among(
+-        self, pictures: Sequence[tuple[int, str | None, str | None]]
++        self, snap_session: Session, picture_ids: Sequence[int]
+     ) -> set[int]:
+         """Return which of these snapshot pictures are permanently deleted.
+ 
+-        The match of ``_match_deleted_picture_ids``, but only these pictures' own
+-        ledger rows are read. They are read on every call, so an item of a batch
+-        sees what was deleted since the batch began.
+-
+-        Args:
+-            pictures: Each one's ``(id, file_path, pixel_sha)`` in the snapshot.
++        The match of ``_match_deleted_picture_ids``, but only these pictures and
++        their own ledger rows are read. The ledger is read on every call, so an
++        item of a batch sees what was deleted since the batch began.
+         """
+         deleted: set[int] = set()
+         # Half a chunk: each picture puts two hashes into the ledger query.
+-        for chunk in chunked(pictures, SQLITE_ID_CHUNK // 2):
+-            paths = {pid: DeletedFileLog.hash_path(fp) for pid, fp, _ in chunk if fp}
+-            pixels = {pid: sha for pid, _, sha in chunk if sha}
++        for chunk in chunked(picture_ids, SQLITE_ID_CHUNK // 2):
++            rows = snap_session.execute(
++                sa_select(Picture.id, Picture.file_path, Picture.pixel_sha).where(
++                    Picture.id.in_(chunk)
++                )
++            ).all()
++            paths = {pid: DeletedFileLog.hash_path(fp) for pid, fp, _ in rows if fp}
++            pixels = {pid: sha for pid, _, sha in rows if sha}
+             path_shas, pixel_shas = self._load_deleted_file_index(
+                 sa_or(
+                     DeletedFileLog.path_sha.in_(list(paths.values())),
+diff --git a/pixlstash/services/restore/preview.py b/pixlstash/services/restore/preview.py
+index a77a5126d..c533116bc 100644
+--- a/pixlstash/services/restore/preview.py
++++ b/pixlstash/services/restore/preview.py
+@@ -13,7 +13,6 @@ import sqlite3
+ from sqlmodel import Session, select
+ from sqlalchemy import (
+     bindparam as sa_bindparam,
+-    select as sa_select,
+     update as sa_update,
+ )
+ 
+@@ -890,17 +889,8 @@ class PreviewMixin:
+         items = [(item.get("type", ""), int(item.get("id", 0))) for item in resources]
+         roots = self._vault.library_picture_roots()
+         mounts = self._vault.reference_folder_mount_points()
+-        picture_ids = [rid for rtype, rid in items if rtype == "picture"]
+         deleted_ids = self._permanently_deleted_among(
+-            [
+-                row
+-                for chunk in chunked(picture_ids)
+-                for row in snap_session.execute(
+-                    sa_select(Picture.id, Picture.file_path, Picture.pixel_sha).where(
+-                        Picture.id.in_(chunk)
+-                    )
+-                )
+-            ]
++            snap_session, [rid for rtype, rid in items if rtype == "picture"]
+         )
+         for rtype, rid in items:
+             self._compute_resource_preview(
+diff --git a/pixlstash/services/restore/resource_restore.py b/pixlstash/services/restore/resource_restore.py
+index acbd65de3..e1d72c8f0 100644
+--- a/pixlstash/services/restore/resource_restore.py
++++ b/pixlstash/services/restore/resource_restore.py
+@@ -713,7 +713,7 @@ class ResourceRestoreMixin:
+                     picture_ids = []
+ 
+                 # Filter to pictures whose files exist on disk.
+-                present: list[tuple[int, str | None, str | None]] = []
++                valid_picture_ids: list[int] = []
+                 for pid in picture_ids:
+                     pic = snap_session.get(Picture, pid)
+                     if pic is None:
+@@ -737,15 +737,16 @@ class ResourceRestoreMixin:
+                         except Exception:
+                             report.missing_files_count += 1
+                             continue
+-                    present.append((pid, pic.file_path, pic.pixel_sha))
++                    valid_picture_ids.append(pid)
+ 
+                 # Honor the permanent-deletion ledger: never resurrect a
+                 # picture whose file or content hash was permanently deleted,
+                 # even if its file still happens to be on disk. Filter here,
+                 # before collecting rows, so the deleted pictures' parents are
+                 # not pulled in either.
+-                blocked = self._permanently_deleted_among(present)
+-                valid_picture_ids = [pid for pid, _, _ in present if pid not in blocked]
++                blocked = self._permanently_deleted_among(
++                    snap_session, valid_picture_ids
++                )
+                 if blocked:
+                     report.permanently_deleted_count += len(blocked)
+                     report.errors.append(
+@@ -758,6 +759,9 @@ class ResourceRestoreMixin:
+                         len(blocked),
+                         resource_type,
+                     )
++                    valid_picture_ids = [
++                        pid for pid in valid_picture_ids if pid not in blocked
++                    ]
+ 
+                 # Collect all rows to upsert.
+                 snap_rows = self._collect_rows_for_upsert(
