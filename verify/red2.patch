@@ -1,0 +1,13 @@
+diff --git a/pixlstash/work_planner.py b/pixlstash/work_planner.py
+index f42b00f0d..2c9ef551f 100644
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -607,7 +607,7 @@ class WorkPlanner:
+                 the whole cycle rather than move on to the next finder.
+         """
+         finder_name = finder.finder_name()
+-        if self._held_for(finder.uses_gpu) > 0:
++        if self._held_for() > 0:
+             # Imports may go on while it is held, so its last "no more work" no
+             # longer counts: a finder that depends on it waits for its next turn.
+             with self._lock:

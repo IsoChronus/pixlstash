@@ -1,0 +1,13 @@
+diff --git a/pixlstash/work_planner.py b/pixlstash/work_planner.py
+index f42b00f0d..28196b372 100644
+--- a/pixlstash/work_planner.py
++++ b/pixlstash/work_planner.py
+@@ -611,7 +611,7 @@ class WorkPlanner:
+             # Imports may go on while it is held, so its last "no more work" no
+             # longer counts: a finder that depends on it waits for its next turn.
+             with self._lock:
+-                if finder in self._task_finders:  # not detached since the snapshot
++                if True:
+                     self._finder_exhausted[finder_name] = False
+             return submitted_any
+         max_inflight = max(1, int(finder.max_inflight_tasks()))
