@@ -5,6 +5,8 @@
 // layout needs Shift for the digits themselves, and macOS Option+digit types a
 // symbol.
 
+import { isApplePlatform } from "./shortcutHints";
+
 /**
  * The digit under the pressed key, by position: `Digit0`-`Digit9` and the
  * numpad while it types digits. Falls back to `e.key` only when the event
@@ -63,7 +65,8 @@ export function bareDigit(e) {
  * Whether Ctrl, Alt or Meta is held as a chord. AltGr is no chord: it types a
  * character, such as `[` (AltGr+8 on a German layout). Windows sends AltGr as
  * Ctrl+Alt, so Chromium sets both flags with it, and marks the press with the
- * AltGraph modifier state.
+ * AltGraph modifier state. A Mac types these characters with Option, which
+ * Chromium and Safari report as Alt alone, so Option alone is no chord there.
  *
  * For a shortcut read by character (`e.key`). A real Ctrl+[ or Ctrl+Alt+[
  * carries no AltGraph state and still counts as a chord.
@@ -74,5 +77,5 @@ export function bareDigit(e) {
 export function chordHeld(e) {
   if (e.metaKey) return true;
   if (e.getModifierState?.("AltGraph")) return false;
-  return Boolean(e.ctrlKey || e.altKey);
+  return Boolean(e.ctrlKey || (e.altKey && !isApplePlatform()));
 }

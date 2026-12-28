@@ -400,6 +400,33 @@ describe("Lightbox - the [ and ] shortcuts", () => {
     expect(rotateCalls()[1]).toEqual({ picture_ids: [7], direction: "cw" });
   });
 
+  it("rotates on a bracket typed with Option on a Mac", async () => {
+    // Option+5 is [ on a German Mac keyboard, and arrives as Alt alone.
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    try {
+      await openLightbox();
+      const event = press("[", { altKey: true });
+      await flush();
+      expect(event.defaultPrevented).toBe(true);
+      expect(rotateCalls()).toEqual([{ picture_ids: [7], direction: "ccw" }]);
+
+      // Ctrl held with it is a chord there too.
+      press("[", { ctrlKey: true, altKey: true });
+      await flush();
+      expect(rotateCalls()).toHaveLength(1);
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it("leaves Alt+[ alone elsewhere", async () => {
+    await openLightbox();
+    const event = press("[", { altKey: true });
+    await flush();
+    expect(rotateCalls()).toEqual([]);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
   it("leaves a real Ctrl+Alt+[ chord alone", async () => {
     // The same flags with no AltGraph state are a chord the user held, not a
     // character the layout made.
