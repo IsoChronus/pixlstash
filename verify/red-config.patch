@@ -1,0 +1,7 @@
+--- a/frontend/vite.config.js
++++ b/frontend/vite.config.js
+@@ -31,3 +31,3 @@
+ export default defineConfig({
+-  plugins: [vue(), compressBuild()],
++  plugins: [vue()],
+   css: { postcss: { plugins: [reducedMotionCss()] } },
