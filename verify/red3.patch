@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/unprocessable_image_registry.py
++++ b/pixlstash/utils/unprocessable_image_registry.py
+@@ -585,7 +585,7 @@
+             return False
+         pid = int(picture_id)
+         with self._lock:
+-            return self._is_paused(pid) or self._is_held(pid)
++            return self._is_held(pid)
+ 
+     def _is_held(self, pid: int) -> bool:
+         """Whether *pid* has a live entry. Call under ``self._lock``."""

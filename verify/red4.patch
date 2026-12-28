@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/unprocessable_image_registry.py
++++ b/pixlstash/utils/unprocessable_image_registry.py
+@@ -612,7 +612,7 @@
+         their next try are added to every answer, cached or not.
+         """
+         with self._lock:
+-            paused = {pid for pid in self._transient_misses if self._is_paused(pid)}
++            paused: set[int] = set()
+             cached = self._active_cache
+             if (
+                 cached is not None

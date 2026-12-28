@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/unprocessable_image_registry.py
++++ b/pixlstash/utils/unprocessable_image_registry.py
+@@ -353,7 +353,7 @@
+             if self.hold_if_unreachable(picture_id, file_path):
+                 return True
+             with self._lock:
+-                held = self._is_held(int(picture_id))
++                held = self._is_paused(int(picture_id)) or self._is_held(int(picture_id))
+             if not held and self.retry_after_read_error(picture_id, file_path, error):
+                 return True
+         self.read_succeeded(picture_id)

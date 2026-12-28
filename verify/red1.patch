@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/unprocessable_image_registry.py
++++ b/pixlstash/utils/unprocessable_image_registry.py
+@@ -293,7 +293,7 @@
+                 return True
+             misses = self._transient_misses.get(pid, (0, 0.0))[0] + 1
+             lasting = misses >= self.TRANSIENT_MISS_LIMIT
+-            pause = 0.0 if lasting else self.TRANSIENT_RETRY_PAUSES_S[misses - 1]
++            pause = 0.0 if lasting else 0.0
+             # Capped like the marks: a picture left out is read again each time.
+             if (
+                 pid in self._transient_misses

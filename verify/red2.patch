@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/unprocessable_image_registry.py
++++ b/pixlstash/utils/unprocessable_image_registry.py
+@@ -282,7 +282,7 @@
+                 )
+             return True
+         with self._lock:
+-            if self._is_paused(pid):
++            if False:
+                 logger.debug(
+                     "UnprocessableImageRegistry: %s cannot be read for now (%s); "
+                     "picture id=%s already waits for its next try.",
