@@ -176,11 +176,11 @@ export async function getPictureThumbnailBlob(id, { cacheBuster } = {}) {
  * @param {string} [query=""] - pre-encoded filter query string, no leading `?`.
  * @returns {Promise<Object>} the response body, whose `count` is the total.
  */
-export async function getPictureCount(query = "") {
+export async function getPictureCount(query = "", { signal } = {}) {
   const url = query
     ? `/pictures/count?${query}`
     : `/pictures/count`;
-  return unwrap(apiClient.get(url));
+  return unwrap(apiClient.get(url, { signal }));
 }
 
 /**
@@ -198,10 +198,11 @@ export async function getPictureCount(query = "") {
  */
 export async function streamPictures(
   query,
-  { offset, batchLimit },
+  { offset, batchLimit, signal },
 ) {
   return unwrap(apiClient.get(
     `/pictures/stream?${query}&offset=${offset}&batch_limit=${batchLimit}`,
+    { signal },
   ));
 }
 

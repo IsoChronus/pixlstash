@@ -176,6 +176,9 @@ export function useGridFetch(
   const lastFetchKey = ref("");
   const lastFetchError = ref({ key: "", at: 0 });
   const lastFetchSuccess = ref({ key: "", at: 0 });
+  // EXPERIMENT, never to be merged: window.__fp chooses the variant.
+  let loadAbort = null;
+  let firstPageOpen = null; // the load whose first page has not come yet
   // False after a load of the Scrapheap, which the server lists one row per
   // picture; useStackOrdering's collapseStackImages reads it.
   const loadFoldsStacks = ref(true);
@@ -757,6 +760,12 @@ export function useGridFetch(
     }
     lastFetchKey.value = fetchKey;
     const loadId = (gridLoadEpoch.value += 1);
+    const fp = { early: "never", ...(window.__fp ?? {}) };
+    if (fp.abort) loadAbort?.abort();
+    loadAbort = new AbortController();
+    const { signal } = loadAbort;
+    const leftBeforeFirstPage = firstPageOpen !== null;
+    firstPageOpen = null;
     if (typeof onGridFetchStart === "function") {
       onGridFetchStart({
         loadId,
@@ -1307,6 +1316,7 @@ export function useGridFetch(
             const body = await streamPictures(streamQuery, {
               offset,
               batchLimit: STREAM_BATCH,
+              signal,
             });
             if (fetchAllGridImages.lastRequestId !== requestId) return;
             const pictures = body?.pictures ?? [];
@@ -1373,20 +1383,47 @@ export function useGridFetch(
             streamPictures(streamQuery, {
               offset: 0,
               batchLimit: FIRST_BATCH,
+              signal,
             }),
           );
-        let earlyFirstReq = _charP.has("face_cluster")
-          ? null
-          : requestFirstBatch();
-        earlyFirstReq?.catch(() => {});
-        const gridAtSend = allGridImages.value;
-        const ghostsAtSend = operationStore.ghostPictureIds;
+        firstPageOpen = requestId;
+        let earlyFirstReq = null;
+        let gridAtSend = allGridImages.value;
+        let ghostsAtSend = operationStore.ghostPictureIds;
+        const sendEarly = () => {
+          if (fetchAllGridImages.lastRequestId !== requestId) return;
+          earlyFirstReq = requestFirstBatch();
+          earlyFirstReq.catch(() => {});
+          gridAtSend = allGridImages.value;
+          ghostsAtSend = operationStore.ghostPictureIds;
+        };
+        const early =
+          !_charP.has("face_cluster") &&
+          (fp.early === "always" ||
+            (fp.early === "guard" && !leftBeforeFirstPage));
+        if (early && !fp.countFirst && !fp.hedge) sendEarly();
 
         // 1. Fast total count - single indexed SQL query.
         const countStartedAt = getNowMs();
-        const countBody = await getPictureCount(
+        const countReq = getPictureCount(
           `stack_leaders_only=true${_charSuffix}${_sortSuffix}${_formatSuffix}${_filterSuffix}`,
+          { signal },
         );
+        if (early && fp.countFirst && !fp.hedge) sendEarly();
+        const hedge =
+          early && fp.hedge ? setTimeout(sendEarly, fp.hedge) : null;
+        let countBody;
+        try {
+          countBody = await countReq;
+        } finally {
+          clearTimeout(hedge);
+        }
+        if (fp.hold && earlyFirstReq) {
+          await Promise.race([
+            earlyFirstReq.catch(() => {}),
+            new Promise((done) => setTimeout(done, fp.hold)),
+          ]);
+        }
         if (fetchAllGridImages.lastRequestId !== requestId) return;
         // A picture that left while the count was out is still in the early
         // batch, so the batch is asked for again. A removal replaces the grid's
@@ -1441,12 +1478,19 @@ export function useGridFetch(
           visibleEnd.value = Math.min(total, windowCount);
         }
         gridReady.value = true; // render placeholder grid immediately
+        const painted =
+          fp.paint && earlyFirstReq && total
+            ? new Promise((done) =>
+                requestAnimationFrame(() => setTimeout(done)),
+              )
+            : null;
         fetchPhaseTimings.placeholderMs = Math.max(
           0,
           getNowMs() - placeholderStartedAt,
         );
 
         if (total === 0) {
+          firstPageOpen = null;
           lastFetchedGridImages.value = [];
           hasLoadedOnce.value = true;
           initialRender.value = false;
@@ -1500,17 +1544,20 @@ export function useGridFetch(
               streamPictures(streamQuery, {
                 offset: potentialLastBatchStart,
                 batchLimit: LAST_BATCH,
+                signal,
               }),
             )
           : Promise.resolve(null);
         tailReqPromise.catch(() => {});
 
         const firstResTimed = await firstReqPromise;
+        await painted;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
         fetchPhaseTimings.firstBatchMs = firstResTimed?.elapsedMs ?? null;
 
         const firstPics = firstResTimed?.body?.pictures ?? [];
         splicePictures(firstPics, 0);
+        firstPageOpen = null;
         picturesShown = true;
         hasLoadedOnce.value = true;
         initialRender.value = false;
@@ -1622,6 +1669,7 @@ export function useGridFetch(
             streamPictures(streamQuery, {
               offset: bgOff - ghosts,
               batchLimit: limit,
+              signal,
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;
