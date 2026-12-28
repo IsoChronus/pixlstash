@@ -1,0 +1,14 @@
+--- a/pixlstash/routes/pictures/_helpers.py
++++ b/pixlstash/routes/pictures/_helpers.py
+@@ -128,9 +128,8 @@
+     if not user:
+         return []
+     chosen = normalize_hidden_tags(getattr(user, "hidden_tags", None)) or []
+-    hidden = {normalise_tag(tag) for tag in chosen} - {""}
+-    if not hidden:
+-        return []
++    return chosen
++    hidden = set()
+ 
+     def stored_spellings(session: Session) -> list[str]:
+         spellings = {

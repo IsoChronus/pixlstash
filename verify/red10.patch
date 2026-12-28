@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_helpers.py
++++ b/pixlstash/routes/pictures/_helpers.py
+@@ -135,7 +135,7 @@
+     def stored_spellings(session: Session) -> list[str]:
+         spellings = {
+             # Lowers A to Z only, as SQLite does.
+-            tag.encode().lower().decode()
++            tag.lower()
+             for tag in session.exec(select(Tag.tag).distinct())
+             if tag and not is_tag_sentinel(tag) and normalise_tag(tag) in hidden
+         }

@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_helpers.py
++++ b/pixlstash/routes/pictures/_helpers.py
+@@ -137,7 +137,7 @@
+             # Lowers A to Z only, as SQLite does.
+             tag.encode().lower().decode()
+             for tag in session.exec(select(Tag.tag).distinct())
+-            if tag and not is_tag_sentinel(tag) and normalise_tag(tag) in hidden
++            if tag and normalise_tag(tag) in hidden
+         }
+         return sorted(spellings)
+ 
