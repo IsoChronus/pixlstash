@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/WorkflowTab.vue
++++ b/frontend/src/components/panels/WorkflowTab.vue
+@@ -4946,7 +4946,6 @@
+         row.fix &&
+         landed.some(
+           (download) =>
+-            (!download.slot || download.slot === row.kind) &&
+             String(download.file).toLowerCase() ===
+               fileName(row.missing).toLowerCase(),
+         ),
