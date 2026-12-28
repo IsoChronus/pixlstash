@@ -1,0 +1,35 @@
+diff --git a/tests/test_library_root_scan.py b/tests/test_library_root_scan.py
+index 7cb06a323..2f010502a 100644
+--- a/tests/test_library_root_scan.py
++++ b/tests/test_library_root_scan.py
+@@ -759,6 +759,30 @@ def test_a_removal_waits_while_a_copy_is_still_settling(server):
+     assert [p.id for p in _managed(server, "cp/")] == [pic.id]
+ 
+ 
++def test_scratch_half_file_in_the_root(server):
++    root = server.vault.image_root
++    home = _make_image(os.path.join(root, "half", "h.png"), (5, 6, 8))
++    _make_image(os.path.join(root, "half", "keep.png"), (5, 6, 9))
++    _run_root_scan(server)
++    ids = [p.id for p in _managed(server, "half/")]
++    (pic,) = [p for p in _managed(server, "half/") if p.file_path == "half/h.png"]
++    with open(home, "rb") as fh:
++        payload = fh.read()
++    os.remove(home)
++    _run_root_scan(server)
++    assert pic.id not in [p.id for p in _live_managed(server, "half/")]
++    with open(home, "wb") as fh:
++        fh.write(payload[: len(payload) // 2])
++    result = _run_root_scan(server)
++    assert result["replaced_picture_ids"] == []
++    assert [p.id for p in _managed(server, "half/")] == ids
++    with open(home, "ab") as fh:
++        fh.write(payload[len(payload) // 2 :])
++    result = _run_root_scan(server)
++    assert result["returned_picture_ids"] == [pic.id]
++    assert [p.id for p in _live_managed(server, "half/")] == ids
++
++
+ def test_the_root_scan_never_indexes_what_pixlstash_writes_itself(server):
+     root = server.vault.image_root
+     for folder in (".pixlstash-thumbnails", ".staging", "snapshots", "tmp"):

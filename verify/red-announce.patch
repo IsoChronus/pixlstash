@@ -1,0 +1,12 @@
+diff --git a/pixlstash/vault.py b/pixlstash/vault.py
+index 7c68bc408..04a92a651 100644
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -2855,7 +2855,6 @@ class Vault:
+             for key, change_kind in (
+                 ("scrapheaped_picture_ids", "removed"),
+                 ("returned_picture_ids", "restored"),
+-                ("replaced_picture_ids", "removed"),
+             ):
+                 changed = result.get(key) or []
+                 if changed:

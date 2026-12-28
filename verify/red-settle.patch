@@ -1,0 +1,20 @@
+diff --git a/pixlstash/tasks/reference_folder_scan_task.py b/pixlstash/tasks/reference_folder_scan_task.py
+index 54cc190f1..ff6516a03 100644
+--- a/pixlstash/tasks/reference_folder_scan_task.py
++++ b/pixlstash/tasks/reference_folder_scan_task.py
+@@ -1366,15 +1366,6 @@ class ReferenceFolderScanTask(BaseTask):
+                 key[0] == picture.pixel_sha and picture.size_bytes in (None, key[1])
+             ):
+                 same.append((picture.id, picture.file_path))
+-            elif last_write > settle_before:
+-                logger.debug(
+-                    "Reference folder %s: %s, back at the path of picture %d in "
+-                    "the Scrapheap, may still be being written; leaving it there "
+-                    "until the next scan.",
+-                    self._folder_path,
+-                    path,
+-                    picture.id,
+-                )
+             else:
+                 different.append((picture.id, picture.file_path, path))
+ 
