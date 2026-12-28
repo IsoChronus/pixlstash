@@ -601,6 +601,7 @@ describe("character thumbnail object URLs", () => {
   let revokedWhileShown;
   let watched;
   let failingIds;
+  let etags;
   let originalCreate;
   let originalRevoke;
 
@@ -610,6 +611,7 @@ describe("character thumbnail object URLs", () => {
     revokedWhileShown = [];
     watched = null;
     failingIds = new Set();
+    etags = {};
     originalCreate = URL.createObjectURL;
     originalRevoke = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn((blob) => {
@@ -627,7 +629,10 @@ describe("character thumbnail object URLs", () => {
       if (!thumbnail) return Promise.resolve(respond(url));
       const id = Number(thumbnail[1]);
       if (failingIds.has(id)) return Promise.reject(new Error("test-no-face"));
-      return Promise.resolve({ data: { person: id } });
+      return Promise.resolve({
+        data: { person: id },
+        headers: { etag: etags[id] },
+      });
     });
   });
 
@@ -662,6 +667,33 @@ describe("character thumbnail object URLs", () => {
     expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
     expect(shownThumbnail(wrapper, GRACE.name)).toBe(unknownPerson);
     watched = null;
+    wrapper.unmount();
+  });
+
+  it("draws a face again only when it changed", async () => {
+    etags = { [ADA.id]: "test-ada-1", [GRACE.id]: "test-grace-1" };
+    const wrapper = await mountSidebar();
+    const [adaFirst] = urlsFor(ADA);
+    const [graceFirst] = urlsFor(GRACE);
+
+    etags[ADA.id] = "test-ada-2";
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+
+    expect(urlsFor(GRACE)).toEqual([graceFirst]);
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(graceFirst);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
+    expect(revoked).toEqual([adaFirst]);
+
+    // A read that fails drops the face, and the same face then comes back.
+    failingIds.add(GRACE.id);
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(unknownPerson);
+    failingIds.clear();
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(urlsFor(GRACE)[1]);
     wrapper.unmount();
   });
 });

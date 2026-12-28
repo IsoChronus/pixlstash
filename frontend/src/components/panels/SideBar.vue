@@ -4081,20 +4081,25 @@ async function fetchCharacterThumbnail(characterId) {
     // request with a 304, so the browser revalidates every time but transfers
     // bytes only when the thumbnail actually changed. Re-adding a buster here
     // would defeat that (integration_architecture.md §9).
-    const blob = await getCharacterThumbnail(characterId);
-    setCharacterThumbnail(characterId, URL.createObjectURL(blob));
+    const { blob, etag } = await getCharacterThumbnail(characterId);
+    // A new URL draws the whole sidebar again, so a thumbnail that did not
+    // change keeps the one it has.
+    if (etag && etag === characterThumbnailEtags.get(characterId)) return;
+    setCharacterThumbnail(characterId, URL.createObjectURL(blob), etag);
   } catch (e) {
     console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
     setCharacterThumbnail(characterId, null);
   }
 }
 
-// Every refresh fetches each thumbnail again as a new object URL, and the blob
-// behind the old one stays in memory until that URL is revoked. The revoke
-// waits for the next render: until then the row, and the toolbar's
-// similarity-sort avatar (a copy through the sort store), still show it.
-function setCharacterThumbnail(characterId, url) {
+// A thumbnail that changed gets a new object URL, and the blob behind the old
+// one stays in memory until that URL is revoked. The revoke waits for the next
+// render: until then the row, and the toolbar's similarity-sort avatar (a copy
+// through the sort store), still show it.
+const characterThumbnailEtags = new Map();
+function setCharacterThumbnail(characterId, url, etag) {
   const previous = characterThumbnails.value[characterId];
+  characterThumbnailEtags.set(characterId, etag);
   characterThumbnails.value[characterId] = url;
   if (previous) nextTick(() => URL.revokeObjectURL(previous));
 }
