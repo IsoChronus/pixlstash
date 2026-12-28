@@ -10300,7 +10300,8 @@ drop the source name, carry the thumbnail and sidecars, write the row.
   one; the file would land on another volume while the row went on naming a path
   inside the library. `_destination_stays_inside` resolves the **deepest
   ancestor that exists**, which is the only part a link can hide in, since
-  everything below it is created here as a plain directory. Strict
+  everything below it is created here as a plain directory. A plan asks once
+  for each folder that passes, not once for each picture going there. Strict
   `resolve_path_within`, as the rotate sink uses — and affordable here in a way
   it was contentious there: refusing means the picture stays in its current
   folder, which is this engine's default answer to almost everything, not a

@@ -1078,6 +1078,9 @@ def _prepare_move(
     not less.
 
     Args:
+        claimed: What the plan has taken so far, added to here: every
+            destination path, and ``(root, folder)`` for every folder found to
+            be inside its root, which is then not checked again.
         uniquify: Apply :func:`_free_name` to a taken destination instead of
             declining the picture. Phase 4c's whole-library migration only - see
             that function for why the two callers differ.
@@ -1095,7 +1098,10 @@ def _prepare_move(
     destination_path = os.path.join(
         root.path, *destination.split("/"), os.path.basename(source)
     )
-    if not _destination_stays_inside(root.path, destination_path):
+    folder = (root.path, os.path.dirname(destination_path))
+    if folder not in claimed and not _destination_stays_inside(
+        root.path, destination_path
+    ):
         return None, "destination_outside_root"
     # Two pictures of the same name from two folders can render into one. The
     # claim set catches the pair inside this batch; ``publish_no_clobber``
@@ -1113,7 +1119,7 @@ def _prepare_move(
         if renamed is None:
             return None, "destination_taken"
         destination_path = renamed
-    claimed.add(destination_path)
+    claimed.update((folder, destination_path))
     return (
         PlannedMove(
             picture_id=int(picture.id),
