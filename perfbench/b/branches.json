@@ -1,0 +1,98 @@
+{
+ "xsmart": {
+  "branch": "perf/smart-set-refresh",
+  "clone": "pa-smart"
+ },
+ "xpurge": {
+  "branch": "perf/scrapheap-purge-records",
+  "clone": "pa-purge"
+ },
+ "xperson": {
+  "branch": "perf/person-edit-off-event-loop",
+  "clone": "pa-person"
+ },
+ "xfilter": {
+  "branch": "perf/filter-memory",
+  "clone": "pa-purge"
+ },
+ "xbinned": {
+  "branch": "perf/background-skips-scrapheap",
+  "clone": "pa-binned"
+ },
+ "xfacecheck": {
+  "branch": "perf/face-model-check",
+  "clone": "pa-binned"
+ },
+ "xclusters": {
+  "branch": "perf/face-clusters-reuse",
+  "clone": "pa-clusters"
+ },
+ "xfacesearch": {
+  "branch": "perf/face-search-one-batch",
+  "clone": "pa-clusters"
+ },
+ "xgzip": {
+  "branch": "perf/app-files-compressed",
+  "clone": "pa-ship"
+ },
+ "xwfopen": {
+  "branch": "perf/open-one-workflow",
+  "clone": "pa-wfopen2"
+ },
+ "xgrid": {
+  "branch": "perf/grid-list-walks",
+  "clone": "pa-grid"
+ },
+ "xundo": {
+  "branch": "perf/undo-large-change",
+  "clone": "pa-undo"
+ },
+ "xtemplates": {
+  "branch": "perf/template-list-reads",
+  "clone": "pa-smart"
+ },
+ "xwatch": {
+  "branch": "perf/watch-folder-passes",
+  "clone": "pa-clusters"
+ },
+ "xfacetime": {
+  "branch": "perf/face-search-one-batch",
+  "clone": "pa-clusters"
+ },
+ "xredetect": {
+  "branch": "perf/detect-faces-again-memory",
+  "clone": "pa-wfopen"
+ },
+ "xfirstpage": {
+  "branch": "perf/grid-first-page",
+  "clone": "pa-grid"
+ },
+ "xtextsearch": {
+  "branch": "perf/text-search-scoring",
+  "clone": "pa-tsearch"
+ },
+ "xlayout": {
+  "branch": "perf/layout-move-reads",
+  "clone": "pa-filter"
+ },
+ "xpersonwhy": {
+  "branch": "perf/person-edit-off-event-loop",
+  "clone": "pa-person"
+ },
+ "xdrawnface": {
+  "branch": "perf/drawn-face-loading",
+  "clone": "pa-wfopen"
+ },
+ "xrating": {
+  "branch": "perf/sidebar-after-rating",
+  "clone": "pa-wfopen"
+ },
+ "xsizesort": {
+  "branch": "perf/sort-by-size",
+  "clone": "pa-binned"
+ },
+ "xtraining": {
+  "branch": "perf/training-list-and-dialog",
+  "clone": "pa-train"
+ }
+}
