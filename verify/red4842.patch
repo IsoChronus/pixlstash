@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 9a5c33ac9..08023136f 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1801,7 +1801,7 @@ def _log_unreadable_folder(folder: str, message: str, exc: OSError) -> None:
+ def _library_folder(path: str, roots: tuple[str, ...]) -> str:
+     """The deepest library folder holding *path*, or its own folder if none does."""
+     within = [root for root in roots if path_is_within(path, root)]
+-    return max(within, key=len, default=os.path.dirname(path))
++    return next(iter(within), os.path.dirname(path))
+ 
+ 
+ def file_location_is_unreachable(
