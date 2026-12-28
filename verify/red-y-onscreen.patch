@@ -1,0 +1,13 @@
+--- a/frontend/src/components/panels/StatsSidebar.vue
++++ b/frontend/src/components/panels/StatsSidebar.vue
+@@ -785,7 +785,9 @@
+   () => {
+     if (!sidebarStore.statsOpen) return;
+     clearTimeout(_wsTagUpdateTimer);
+-    _wsTagUpdateTimer = setTimeout(refreshStats, 2000);
++    _wsTagUpdateTimer = setTimeout(() => {
++      statsOwed = true;
++    }, 2000);
+   },
+ );
+ onUnmounted(() => {

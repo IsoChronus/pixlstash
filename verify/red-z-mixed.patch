@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useUpdatesSocket.js
++++ b/frontend/src/composables/useUpdatesSocket.js
+@@ -463,7 +463,7 @@
+       // An event that names no field may be about any of them.
+       const mayChangeCounts =
+         !payload?.fields?.length ||
+-        payload.fields.some((field) => !UNCOUNTED_PICTURE_FIELDS.has(field));
++        payload.fields.every((field) => !UNCOUNTED_PICTURE_FIELDS.has(field));
+       // An arrival joins the Inbox and a filing (a set is a picture change, a
+       // person a character change) takes one out: its counts follow.
+       if (
