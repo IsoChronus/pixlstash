@@ -1,0 +1,22 @@
+--- a/electron/src/linuxTray.ts
++++ b/electron/src/linuxTray.ts
+@@ -1,4 +1,4 @@
+-import { execFile } from 'node:child_process';
++import { spawnSync } from 'node:child_process';
+ 
+ const WATCHER = 'org.kde.StatusNotifierWatcher';
+ const PROPERTY = 'IsStatusNotifierHostRegistered';
+@@ -22,10 +22,9 @@
+ // Not spawnSync: a session bus that hangs would hold up the window until the timeout.
+ const runCommand: RunCommand = (command, args) =>
+   new Promise((resolve) => {
+-    execFile(command, args, { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
+-      if (error?.code === 'ENOENT') resolve(null);
+-      else resolve(error ? '' : stdout);
+-    });
++    const result = spawnSync(command, args, { encoding: 'utf8', timeout: 2000 });
++    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') resolve(null);
++    else resolve(result.status === 0 ? result.stdout : '');
+   });
+ 
+ /**

@@ -1,0 +1,10 @@
+--- a/electron/src/backend/ServerProcess.ts
++++ b/electron/src/backend/ServerProcess.ts
+@@ -715,7 +715,6 @@
+     const child = this.child;
+     child.on('exit', async (code, signal) => {
+       this.exited = true;
+-      if (!ready) await waitForOutput(child, 1000);
+       this.running = null;
+       if (this.stopping) {
+         // We asked it to stop (settings restart / quit) - death is expected.
