@@ -1,0 +1,12 @@
+diff --git a/pixlstash/server.py b/pixlstash/server.py
+index 8918a23f8..41df02849 100644
+--- a/pixlstash/server.py
++++ b/pixlstash/server.py
+@@ -280,7 +280,6 @@ class BuildAssets(StaticFiles):
+         compressed = f"{full_path}.gz"
+         use_compressed = (
+             "gzip" in Headers(scope=scope).get("accept-encoding", "")
+-            and not _browser_is_on_this_computer(scope)
+             and os.path.isfile(compressed)
+         )
+         if use_compressed:

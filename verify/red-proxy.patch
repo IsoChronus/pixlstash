@@ -1,0 +1,13 @@
+diff --git a/pixlstash/server.py b/pixlstash/server.py
+index 8918a23f8..6b67a37db 100644
+--- a/pixlstash/server.py
++++ b/pixlstash/server.py
+@@ -248,7 +248,7 @@ def _browser_is_on_this_computer(scope: Scope) -> bool:
+         return True
+     client, server = scope.get("client"), scope.get("server")
+     return bool(
+-        client and server and client[0] == server[0] and not is_loopback_ip(client[0])
++        client and server and client[0] == server[0]
+     )
+ 
+ 
