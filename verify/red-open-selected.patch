@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -5808,7 +5808,7 @@
+ 
+ function openSelectedStack() {
+   const id = selectedImageIds.value[0];
+-  const img = rawRows(allGridImages.value).find(
++  const img = allGridImages.value.find(
+     (item) => item?.id != null && String(item.id) === String(id),
+   );
+   if (img && !isStackExpandedForImage(img)) void toggleStackExpand(img);

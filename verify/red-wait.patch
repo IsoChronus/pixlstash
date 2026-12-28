@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3012,7 +3012,7 @@
+ function refreshCaptionedCards() {
+   // A thumbnail answer still on its way can be older than the event, and would
+   // mark its cards as loaded. Its end calls this again.
+-  if (!captionedIds.size || thumbnailRequestsOut) return;
++  if (!captionedIds.size) return;
+   const readCards = CARD_READ_SORTS.test(sortStore.selectedSort);
+   const onScreen = [];
+   rawRows(allGridImages.value).forEach((row, idx) => {

@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3023,7 +3023,7 @@
+       return;
+     }
+     invalidateThumbnailIndex(idx);
+-    if (idx >= renderStart.value && idx < renderEnd.value) onScreen.push(idx);
++    onScreen.push(idx);
+   });
+   captionedIds.clear();
+   if (onScreen.length) fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1);

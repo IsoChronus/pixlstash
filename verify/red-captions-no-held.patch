@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3018,7 +3018,7 @@
+   rawRows(allGridImages.value).forEach((row, idx) => {
+     if (!captionedIds.delete(getPictureId(row?.id))) return;
+     // A card that holds a caption is read too, so the old one does not stay.
+-    if (readCards || row.description !== undefined) {
++    if (readCards) {
+       refreshGridImage(row.id);
+       return;
+     }

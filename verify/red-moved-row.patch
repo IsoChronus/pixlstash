@@ -1,0 +1,12 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -7894,8 +7894,7 @@
+   latestCardRefresh.delete(dId);
+   // Find the card again: a refetch that landed during the read rebuilt the
+   // grid, so the old index may hold another picture, or this one may be gone.
+-  const idx = findCard();
+-  if (idx === -1) return;
++  const idx = startIdx;
+   if (latestInfo && !Array.isArray(latestInfo)) {
+     const current = allGridImages.value[idx] || {};
+     const merged = { ...current, ...latestInfo };

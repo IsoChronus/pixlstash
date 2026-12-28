@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -2999,7 +2999,6 @@
+       ? payload.pictureIds
+       : [];
+     if (!pictureIds.length) return;
+-    if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
+     for (const id of pictureIds) captionedIds.add(getPictureId(id));
+     refreshCaptionedCards();
+   },

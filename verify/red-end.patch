@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -9412,7 +9412,6 @@
+       ([rangeStart, rangeEnd]) => rangeStart !== start || rangeEnd !== end,
+     );
+     thumbnailRequestsOut -= 1;
+-    refreshCaptionedCards();
+   }
+ }
+ 

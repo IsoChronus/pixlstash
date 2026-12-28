@@ -1,0 +1,10 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3022,7 +3022,6 @@
+       refreshGridImage(row.id);
+       return;
+     }
+-    invalidateThumbnailIndex(idx);
+     if (idx >= renderStart.value && idx < renderEnd.value) onScreen.push(idx);
+   });
+   captionedIds.clear();

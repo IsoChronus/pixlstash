@@ -1,0 +1,11 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3013,7 +3013,7 @@
+   // A thumbnail answer still on its way can be older than the event, and would
+   // mark its cards as loaded. Its end calls this again.
+   if (!captionedIds.size || thumbnailRequestsOut) return;
+-  const readCards = CARD_READ_SORTS.test(sortStore.selectedSort);
++  const readCards = false;
+   const onScreen = [];
+   rawRows(allGridImages.value).forEach((row, idx) => {
+     if (!captionedIds.delete(getPictureId(row?.id))) return;
