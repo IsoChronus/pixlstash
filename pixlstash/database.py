@@ -693,6 +693,78 @@ def softmin(distances, beta=1.0):
     return sum(d * exp_neg for d, exp_neg in zip(distances, exp_neg_dists)) / sum_exp
 
 
+# Room for the tag words one search remembers, in bytes: about 23,000 words for
+# a query of one word, 13,000 for ten.
+TAG_DISTANCES_BYTES = 8 * 1024 * 1024
+
+
+class _TagDistances:
+    """The distances from the words of one query to the tag words met so far.
+
+    Pictures share most of their tags, so a search compares each tag word once
+    instead of once per picture. When the room is used up it stops remembering
+    and compares every further picture in full: looking up words that hardly
+    repeat costs more than it saves.
+    """
+
+    def __init__(self, query: str):
+        words = query.split() if isinstance(query, str) else [query]
+        words = [str(word).lower() for word in words]
+        self.query = query
+        self.words = [
+            word
+            for word in words
+            if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
+        ] or words
+        self._rows = {}
+        self._room = TAG_DISTANCES_BYTES
+
+    def rows(self, tag_words: list[str]) -> list[list[float]]:
+        """One row per tag word: its distance to each query word, then the least."""
+        if self._room <= 0:
+            return self._compare(tag_words)
+        missing = [word for word in tag_words if word not in self._rows]
+        if missing:
+            self._rows.update(zip(missing, self._compare(missing)))
+            # What Python takes for the words and their rows, rounded up.
+            self._room -= sum(
+                300 + 32 * len(self.words) + 4 * len(word) for word in missing
+            )
+        return [self._rows[word] for word in tag_words]
+
+    def _compare(self, tag_words: list[str]) -> list[list[float]]:
+        # One tags x words matrix in a single C call. Per-pair Python calls,
+        # twice over, were most of a search's cost (#3033).
+        rows = process.cdist(
+            tag_words,
+            self.words,
+            scorer=Levenshtein.normalized_distance,
+            dtype=np.float64,
+        ).tolist()
+        for row in rows:
+            row.append(min([1.0, *row]))
+        return rows
+
+
+_tag_distances: contextvars.ContextVar[Optional[_TagDistances]] = (
+    contextvars.ContextVar("tag_distances", default=None)
+)
+
+
+@contextmanager
+def remembered_tag_distances(query: str):
+    """Remember the tag distances of *query* while the ``with`` block runs.
+
+    Only the calling thread uses them, and nothing of the search text stays
+    behind when the block ends.
+    """
+    token = _tag_distances.set(_TagDistances(query))
+    try:
+        yield
+    finally:
+        _tag_distances.reset(token)
+
+
 def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     # Split the concatenated tags into tags
     tags = (
@@ -700,28 +772,16 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
         if isinstance(concatenated_tags, str)
         else [concatenated_tags]
     )
-    query_words = query.split() if isinstance(query, str) else [query]
-    d_query_words = [str(word).lower() for word in query_words]
-    filtered_query_words = [
-        word
-        for word in d_query_words
-        if len(word) > 2 and word not in LEVENSHTEIN_STOPWORDS
-    ]
-    if filtered_query_words:
-        d_query_words = filtered_query_words
+    distances = _tag_distances.get()
+    if distances is None or distances.query != query:
+        distances = _TagDistances(query)
+    d_query_words = distances.words
 
-    d_tags = [str(tag).lower() for tag in tags if tag is not None]
-
-    # One tags x words matrix in a single C call; both minima below read it.
-    # Per-pair Python calls, twice over, were most of a search's cost (#3033).
-    matrix = process.cdist(
-        d_tags, d_query_words, scorer=Levenshtein.normalized_distance, dtype=np.float64
-    ).tolist()
-    tag_dists = [min([1.0, *row]) for row in matrix]
-    # One entry per query word, repeats included: a repeated word counts twice.
-    query_dists = [
-        min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
-    ]
+    rows = distances.rows([str(tag).lower() for tag in tags if tag is not None])
+    # One column per query word, repeats included: a repeated word counts twice.
+    # The last column holds the least distance of each tag word.
+    *columns, tag_dists = zip(*rows) if rows else [()] * (len(d_query_words) + 1)
+    query_dists = [min([1.0, *column]) for column in columns]
 
     tag_dists = sorted(tag_dists)
     best_k = min(5, len(tag_dists))

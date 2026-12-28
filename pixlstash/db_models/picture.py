@@ -972,7 +972,8 @@ class Picture(LibraryScoped, table=True):
         """
         if candidate_ids is not None and not candidate_ids:
             return []
-        # Imported lazily to avoid a circular import (predicate_filter imports Picture).
+        # Imported lazily to avoid circular imports (both import Picture).
+        from pixlstash.database import remembered_tag_distances
         from pixlstash.utils.query.predicate_filter import PredicateFilter
 
         # The statement tests the candidates twice (tags and pictures).
@@ -1138,7 +1139,8 @@ class Picture(LibraryScoped, table=True):
             include_unimported=include_unimported,
         ).apply(stmt, stack_scope)
 
-        results = session.exec(stmt).all()
+        with remembered_tag_distances(query_str):
+            results = session.exec(stmt).all()
 
         if results:
             top_rows = results[:20]
