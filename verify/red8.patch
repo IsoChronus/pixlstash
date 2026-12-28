@@ -1,0 +1,8 @@
+--- a/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
++++ b/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
+@@ -32,4 +32,4 @@
+ 
+ 
+ def downgrade() -> None:
+-    op.drop_index("ix_face_model_pack", table_name="face", if_exists=True)
++    return

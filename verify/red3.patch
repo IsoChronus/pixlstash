@@ -1,0 +1,25 @@
+--- a/pixlstash/db_models/face.py
++++ b/pixlstash/db_models/face.py
+@@ -94,9 +94,9 @@
+         # where ``ix_face_picture_id`` serves today.
+         Index(
+             "ix_face_model_pack",
++            "picture_id",
++            "model_pack",
+             text("(features IS NOT NULL)"),
+-            "model_pack",
+-            "picture_id",
+         ),
+     )
+ 
+--- a/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
++++ b/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
+@@ -26,7 +26,7 @@
+     op.create_index(
+         "ix_face_model_pack",
+         "face",
+-        [sa.text("(features IS NOT NULL)"), "model_pack", "picture_id"],
++        ["picture_id", "model_pack", sa.text("(features IS NOT NULL)")],
+         if_not_exists=True,
+     )
+ 

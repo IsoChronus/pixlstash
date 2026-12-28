@@ -1,0 +1,25 @@
+--- a/pixlstash/db_models/face.py
++++ b/pixlstash/db_models/face.py
+@@ -92,12 +92,6 @@
+         # whether there is an embedding, so the embedding itself is never read.
+         # It does not start with ``picture_id``: SQLite would then also use it
+         # where ``ix_face_picture_id`` serves today.
+-        Index(
+-            "ix_face_model_pack",
+-            text("(features IS NOT NULL)"),
+-            "model_pack",
+-            "picture_id",
+-        ),
+     )
+ 
+     def __init__(self, *args, bbox=None, detail_bbox=None, **kwargs):
+--- a/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
++++ b/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
+@@ -23,6 +23,7 @@
+         return
+     # ``IF NOT EXISTS``, because the inspector does not list an index that holds
+     # an expression.
++    return
+     op.create_index(
+         "ix_face_model_pack",
+         "face",

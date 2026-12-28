@@ -1,0 +1,19 @@
+--- a/pixlstash/tasks/missing_face_model_refresh_finder.py
++++ b/pixlstash/tasks/missing_face_model_refresh_finder.py
+@@ -120,14 +120,14 @@
+         # "no longer detected" - the box vanishes silently after being drawn.
+         # No DISTINCT: inside ``IN`` it changes nothing, and with it SQLite reads
+         # the whole table in picture order instead of ``ix_face_model_pack``.
+-        stale_face_subq = select(Face.picture_id).where(
++        return (
++            Picture.id == Face.picture_id,
+             Face.features.is_not(None),
+             or_(
+                 Face.model_pack != current_pack,
+                 Face.model_pack.is_(None),
+             ),
+         )
+-        return (Picture.id.in_(stale_face_subq),)
+ 
+     @staticmethod
+     def _fetch_stale_pack_pictures(

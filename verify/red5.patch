@@ -1,0 +1,23 @@
+--- a/pixlstash/vault.py
++++ b/pixlstash/vault.py
+@@ -3190,8 +3190,18 @@
+                 missing = self.db.run_immediate_read_task(
+                     self._count_pictures_where,
+                     suppressed_ids,
+-                    MissingFaceModelRefreshFinder.stale_pack_filter(
+-                        self._insightface_model_pack
++                    (
++                        Picture.id.in_(
++                            select(Face.picture_id)
++                            .where(
++                                Face.features.is_not(None),
++                                or_(
++                                    Face.model_pack != self._insightface_model_pack,
++                                    Face.model_pack.is_(None),
++                                ),
++                            )
++                            .distinct()
++                        ),
+                     ),
+                 )
+                 label = "planner_managed"

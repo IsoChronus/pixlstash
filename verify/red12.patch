@@ -1,0 +1,10 @@
+--- a/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
++++ b/pixlstash/migrations/versions/0177_add_face_model_pack_index.py
+@@ -23,6 +23,7 @@
+         return
+     # ``IF NOT EXISTS``, because the inspector does not list an index that holds
+     # an expression.
++    op.execute("UPDATE face SET model_pack = NULL")
+     op.create_index(
+         "ix_face_model_pack",
+         "face",
