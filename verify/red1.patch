@@ -1,0 +1,21 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -2035,6 +2035,7 @@
+         return False
+     if applied is not None:
+         applied.append(move)
++    drop_left_renders(session, image_root, [move])
+     picture.file_path = move.stored_path
+     if not _carry_thumbnail(
+         image_root, move.old_stored_path or source, move.stored_path
+--- a/pixlstash/services/operation_log_service.py
++++ b/pixlstash/services/operation_log_service.py
+@@ -3123,8 +3123,6 @@
+     delete_emptied_stacks(session, vacated_stack_ids)
+     if restacked:
+         restacked.update(_settle_restored_stacks(session, restacked, vacated_stack_ids))
+-    if applied:
+-        drop_left_renders(session, image_root, applied)
+     lifecycle = {
+         "scrapheaped": sorted(scrapheaped),
+         "restored": sorted(restored),

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -936,7 +936,7 @@
+             select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes).where(
+                 or_(
+                     func.lower(Picture.file_path).in_(
+-                        [stored.translate(_ASCII_LOWER) for stored, _, _ in chunk]
++                        [stored.lower() for stored, _, _ in chunk]
+                     ),
+                     Picture.pixel_sha.in_(sorted({key for _, key, _ in chunk})),
+                     # A row not hashed yet could hold any file of its size.

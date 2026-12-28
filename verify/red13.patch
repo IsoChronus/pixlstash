@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -136,7 +136,7 @@
+     @cached_property
+     def real_path(self) -> str:
+         """*path* with its links resolved, once for all the pictures of a plan."""
+-        return real_path(self.path)
++        return self.path
+ 
+ 
+ @dataclass

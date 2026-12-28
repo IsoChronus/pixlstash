@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -2029,7 +2029,7 @@
+     rendered = _moves_rendered_at(applied or (), destination)
+     if rendered:
+         # The name is not free until that render goes.
+-        drop_left_renders(session, image_root, rendered)
++        drop_left_renders(session, image_root, applied)
+     carried = _move_one_file(move)
+     if carried is None:
+         return False

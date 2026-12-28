@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -1157,7 +1157,7 @@
+         root.path, *destination.split("/"), os.path.basename(source)
+     )
+     if not _destination_stays_inside(
+-        root.path, destination_path, claimed, root.real_path
++        root.path, destination_path, claimed
+     ):
+         return None, "destination_outside_root"
+     # Two pictures of the same name from two folders can render into one. The

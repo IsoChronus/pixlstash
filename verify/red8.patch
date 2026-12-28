@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -505,7 +505,7 @@
+     """
+     inside = set() if inside is None else inside
+     folder = os.path.dirname(destination_path)
+-    if (root_path, folder) in inside:
++    if inside & {(root_path, folder), (root_path, os.path.dirname(folder))}:
+         return True
+     ancestor = folder
+     while ancestor and not os.path.exists(ancestor):

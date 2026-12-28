@@ -1,0 +1,21 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -505,8 +505,6 @@
+     """
+     inside = set() if inside is None else inside
+     folder = os.path.dirname(destination_path)
+-    if (root_path, folder) in inside:
+-        return True
+     ancestor = folder
+     while ancestor and not os.path.exists(ancestor):
+         parent = os.path.dirname(ancestor)
+@@ -514,8 +512,7 @@
+             break
+         ancestor = parent
+     try:
+-        if (root_path, ancestor) not in inside:
+-            resolve_path_within(root_path, ancestor, real_base=real_root)
++        resolve_path_within(root_path, ancestor, real_base=real_root)
+     except ValueError as exc:
+         logger.error(
+             "Layout move: %s resolves through to somewhere outside the library "

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -109,7 +109,7 @@
+ #: How many moves :func:`drop_left_renders` looks up at once. Each lookup reads
+ #: the whole picture table, so more is faster; one lookup for thousands of moves
+ #: would hold more memory than the moves themselves need.
+-RENDER_DROP_BATCH: int = 100
++RENDER_DROP_BATCH: int = 300
+ 
+ #: What SQLite's ``lower`` does to a text: only the ASCII letters change.
+ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)

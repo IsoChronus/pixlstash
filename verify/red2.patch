@@ -1,0 +1,12 @@
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -2027,9 +2027,6 @@
+         sidecars=_sidecar_plan(picture, source, destination, root),
+     )
+     rendered = _moves_rendered_at(applied or (), destination)
+-    if rendered:
+-        # The name is not free until that render goes.
+-        drop_left_renders(session, image_root, rendered)
+     carried = _move_one_file(move)
+     if carried is None:
+         return False
