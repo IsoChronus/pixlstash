@@ -22,6 +22,7 @@ import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -2899,11 +2900,59 @@ def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, capl
         return real_scandir(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    unreachable = scrapheap_service.file_location_is_unreachable(
-        os.path.join(folder, "a.png"), (folder,)
+    unreachable = [
+        scrapheap_service.file_location_is_unreachable(
+            os.path.join(folder, name), (folder,)
+        )
+        for name in ("a.png", "b.png")
+    ]
+
+    assert unreachable == [True, True]
+    assert caplog.text.count("[Errno 13] Permission denied") == 1
+
+
+def test_a_folder_that_cannot_be_read_logs_each_error_once(
+    tmp_path, monkeypatch, caplog
+):
+    """Pictures that wait for a folder are looked at again every few seconds.
+    The folder's error is one log line for as long as it goes on, not one for
+    each picture and look. A different error is logged, and so is the same one
+    when it comes back later."""
+    folder = tmp_path / "share"
+    (folder / "archive").mkdir(parents=True)
+    paths = [str(folder / "archive" / name) for name in ("a.png", "b.png")]
+    for path in paths:
+        with open(path, "wb") as f:
+            f.write(b"x")
+    real_stat = os.stat
+    now, error = 0, errno.ESTALE
+
+    def stat(path, *args, **kwargs):
+        if path in paths:
+            raise OSError(error, os.strerror(error), path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(
+        scrapheap_service, "time", SimpleNamespace(monotonic=lambda: now)
     )
 
-    assert unreachable and "[Errno 13] Permission denied" in caplog.text
+    logged = []
+    for now, error in (
+        (0, errno.ESTALE),
+        (200, errno.ESTALE),
+        (400, errno.ESTALE),
+        (405, errno.EACCES),
+        (1000, errno.EACCES),
+    ):
+        caplog.clear()
+        assert all(
+            scrapheap_service.file_location_is_unreachable(path, (str(folder),))
+            for path in paths * 2
+        )
+        logged.append(caplog.text.count("not deleted"))
+
+    assert logged == [1, 0, 0, 1, 1]
 
 
 def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
