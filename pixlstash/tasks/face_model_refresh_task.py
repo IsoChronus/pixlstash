@@ -306,10 +306,11 @@ class FaceModelRefreshTask(BaseTask):
     def _detect_batch(self, pictures: list) -> dict:
         """Detect faces across a batch of pictures with batched recognition.
 
-        Loads each picture's frame(s), runs detect+recognise in bounded chunks
-        (so the recognition ONNX call batches across many faces at once instead
-        of one call per image), and assembles per-picture Face objects with
-        ``face_index`` assigned by the extractor's sorted-bbox rule.
+        Loads each picture's frame(s), runs detect+recognise whenever a chunk
+        of them is loaded (so the recognition ONNX call batches across many
+        faces at once instead of one call per image, and only one chunk is held
+        in memory), and assembles per-picture Face objects with ``face_index``
+        assigned by the extractor's sorted-bbox rule.
 
         Returns ``{picture_id: list[Face]}``. A picture maps to an empty list
         when it produced no usable detections - including an unsupported type or
@@ -326,12 +327,12 @@ class FaceModelRefreshTask(BaseTask):
         as it is (a network drive failing for a moment); one missing from a
         folder that is there is left to the missing-file purge.
         """
-        # Flat work list: one entry per frame, tagged with its picture so results
-        # can be regrouped after the batched detect.
+        # Frames not detected yet: one entry per frame, tagged with its picture so
+        # results can be regrouped after the batched detect.
         units: list[
             tuple[object, int, object, float]
         ] = []  # (pic, frame_idx, img, inv)
-        loaded_picture_ids: set[int] = set()
+        faces_by_picture: dict[int, list[Face]] = {}
         for pic in pictures:
             if self._stop_event.is_set():
                 break
@@ -370,57 +371,62 @@ class FaceModelRefreshTask(BaseTask):
                         )
                     continue
             self._db.unprocessable_images.read_succeeded(pic.id)
-            loaded_picture_ids.add(pic.id)
+            # A loaded picture starts with an empty face list, so one with zero
+            # detections still maps to [] (a real no-faces signal), while one
+            # that never loaded is absent entirely.
+            faces_by_picture[pic.id] = []
             for frame_index, img, inv_scale in pic_units:
                 units.append((pic, frame_index, img, inv_scale))
-
-        # Every successfully loaded picture starts with an empty face list, so a
-        # picture with zero detections still maps to [] (a real no-faces signal),
-        # while a picture that never loaded is absent entirely.
-        faces_by_picture: dict[int, list[Face]] = {
-            pid: [] for pid in loaded_picture_ids
-        }
-
-        for start in range(0, len(units), self._DETECT_BATCH_IMAGES):
-            if self._stop_event.is_set():
-                # A picture with a frame left undetected would read as "no
-                # faces" and lose its rows, so it stays stale like a failed chunk.
-                for pic, _fi, _img, _inv in units[start:]:
-                    faces_by_picture.pop(pic.id, None)
-                break
-            chunk = units[start : start + self._DETECT_BATCH_IMAGES]
-            images = [img for (_pic, _fi, img, _inv) in chunk]
-            try:
-                detections = FaceExtractionTask.detect_faces_in_images(
-                    self._insightface_app, images, det_thresh=self._det_thresh
-                )
-            except Exception as exc:
-                # A whole-chunk detection failure must not silently drop the
-                # pictures in it as "no faces" (that would wipe their rows). Log
-                # and remove them from the result so they stay stale and are
-                # re-selected by the finder.
-                logger.error(
-                    "FaceModelRefreshTask: batched detection failed for a chunk "
-                    "of %d frames: %s",
-                    len(images),
-                    exc,
-                    exc_info=True,
-                )
-                for pic, _fi, _img, _inv in chunk:
-                    faces_by_picture.pop(pic.id, None)
-                continue
-            for (pic, frame_index, img, inv_scale), dets in zip(chunk, detections):
-                if pic.id not in faces_by_picture:
-                    # Removed by a sibling chunk's failure above.
-                    continue
-                faces_by_picture[pic.id].extend(
-                    self._faces_from_detections(pic, frame_index, img, inv_scale, dets)
-                )
+            while len(units) >= self._DETECT_BATCH_IMAGES:
+                self._detect_chunk(units[: self._DETECT_BATCH_IMAGES], faces_by_picture)
+                del units[: self._DETECT_BATCH_IMAGES]
+        if units:
+            self._detect_chunk(units, faces_by_picture)
 
         # Assign face_index per picture (per frame) now that all frames are in.
         for pid in list(faces_by_picture.keys()):
             self._assign_face_indices(faces_by_picture[pid])
         return faces_by_picture
+
+    def _detect_chunk(self, chunk: list, faces_by_picture: dict) -> None:
+        """Add the faces of one chunk of frames to their pictures.
+
+        A picture with a frame that is not detected is taken out of
+        *faces_by_picture*.
+        """
+        if self._stop_event.is_set():
+            # A picture with a frame left undetected would read as "no faces"
+            # and lose its rows, so it stays stale like a failed chunk.
+            for pic, _fi, _img, _inv in chunk:
+                faces_by_picture.pop(pic.id, None)
+            return
+        images = [img for (_pic, _fi, img, _inv) in chunk]
+        try:
+            detections = FaceExtractionTask.detect_faces_in_images(
+                self._insightface_app, images, det_thresh=self._det_thresh
+            )
+        except Exception as exc:
+            # A whole-chunk detection failure must not silently drop the
+            # pictures in it as "no faces" (that would wipe their rows). Log
+            # and remove them from the result so they stay stale and are
+            # re-selected by the finder.
+            logger.error(
+                "FaceModelRefreshTask: batched detection failed for a chunk "
+                "of %d frames: %s",
+                len(images),
+                exc,
+                exc_info=True,
+            )
+            for pic, _fi, _img, _inv in chunk:
+                faces_by_picture.pop(pic.id, None)
+            return
+        for (pic, frame_index, img, inv_scale), dets in zip(chunk, detections):
+            if pic.id not in faces_by_picture:
+                # Removed by a sibling chunk's failure.
+                continue
+            faces_by_picture[pic.id].extend(
+                self._faces_from_detections(pic, frame_index, img, inv_scale, dets)
+            )
 
     def _run_task(self) -> dict:
         if not self._pictures:

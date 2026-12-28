@@ -9,9 +9,11 @@ import os
 import threading
 import time
 import types
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
+import cv2
 import numpy as np
 import pytest
 from sqlalchemy import event
@@ -1886,6 +1888,114 @@ def test_a_stop_while_frames_load_keeps_the_faces_of_loaded_pictures(
     kept = _faces(engine, pic_id)
     assert [(f.face_index, f.model_pack) for f in kept] == [(0, "buffalo_l")]
     assert result["picture_ids"] == []
+
+
+def test_a_large_refresh_holds_no_more_frames_at_once_than_a_small_one(
+    tmp_path, monkeypatch
+):
+    """The frames of a detected chunk are let go before more are loaded."""
+
+    def most_held(count):
+        pics = [types.SimpleNamespace(id=i, file_path="p.jpg") for i in range(count)]
+        task = FaceModelRefreshTask(
+            database=types.SimpleNamespace(
+                image_root=str(tmp_path),
+                unprocessable_images=UnprocessableImageRegistry(),
+            ),
+            engine=_make_engine("auraface"),
+            pictures=pics,
+        )
+        _patch_detection(monkeypatch, task)
+        monkeypatch.setattr(task, "_DETECT_BATCH_IMAGES", 4)
+        loaded, held = [], []
+
+        def _load(path, max_side):
+            img = np.zeros((64, 64, 3), dtype="uint8")
+            loaded.append(weakref.ref(img))
+            held.append(sum(ref() is not None for ref in loaded))
+            return img, 1.0
+
+        monkeypatch.setattr(
+            "pixlstash.tasks.face_model_refresh_task.ImageUtils.load_image_bgr_reduced",
+            _load,
+        )
+        faces = task._detect_batch(pics)
+        assert {pid: len(found) for pid, found in faces.items()} == {
+            pic.id: 1 for pic in pics
+        }
+        return max(held)
+
+    assert most_held(42) == most_held(6)
+
+
+@pytest.mark.parametrize(
+    "first_chunk, second_chunk, refreshed",
+    [
+        ("detected", "detected", ["a.jpg", "clip.mp4", "b.jpg"]),
+        ("fails", "detected", ["b.jpg"]),
+        ("detected", "fails", ["a.jpg"]),
+        ("stopped", "never reached", ["a.jpg"]),
+    ],
+)
+def test_a_clip_in_two_detection_chunks_is_refreshed_whole_or_not_at_all(
+    tmp_path, monkeypatch, first_chunk, second_chunk, refreshed
+):
+    """A clip keeps its faces when one of its frames was not detected, and the
+    pictures beside it are not held back by that."""
+    engine = _make_sqlite(tmp_path)
+    img_root = tmp_path / "imgs"
+    img_root.mkdir()
+    writer = cv2.VideoWriter(
+        str(img_root / "clip.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64)
+    )
+    for shade in range(10):
+        writer.write(np.full((64, 64, 3), shade * 20, dtype="uint8"))
+    writer.release()
+    names = ["a.jpg", "clip.mp4", "b.jpg"]
+    pic_ids = {name: _seed_stale_picture(engine, name) for name in names}
+    db = _AsyncFakeDB(engine, str(img_root), commit_delay_s=0.0)
+    with Session(engine) as session:
+        pics = list(session.exec(select(Picture).order_by(Picture.id)).all())
+    task = FaceModelRefreshTask(
+        database=db, engine=_make_engine("auraface"), pictures=pics
+    )
+    _patch_detection(monkeypatch, task)
+    # Four frames of the clip are read: two end up in each chunk.
+    monkeypatch.setattr(task, "_DETECT_BATCH_IMAGES", 3)
+    detect = FaceExtractionTask.detect_faces_in_images
+    outcomes = iter([first_chunk, second_chunk])
+    chunks = []
+
+    def _detect(app, images, det_thresh=None):
+        chunks.append(len(images))
+        outcome = next(outcomes)
+        if outcome == "fails":
+            raise RuntimeError("the detector failed")
+        if outcome == "stopped":
+            task.on_cancel()
+        return detect(app, images, det_thresh=det_thresh)
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(_detect)
+    )
+
+    try:
+        result = task.run()
+    finally:
+        db.shutdown()
+
+    assert chunks == ([3] if first_chunk == "stopped" else [3, 3])
+    assert result["picture_ids"] == [pic_ids[name] for name in refreshed]
+    for name in names:
+        rows = sorted(
+            (f.frame_index, f.model_pack) for f in _faces(engine, pic_ids[name])
+        )
+        if name not in refreshed:
+            assert rows == [(0, "buffalo_l")], name
+        elif name == "clip.mp4":
+            assert rows == [(frame, "auraface") for frame in (0, 3, 6, 9)]
+        else:
+            assert rows == [(0, "auraface")], name
 
 
 def test_commit_failure_surfaces_and_excludes_picture(tmp_path, monkeypatch):
