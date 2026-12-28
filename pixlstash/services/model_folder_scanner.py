@@ -255,7 +255,7 @@ class _FileRecord(NamedTuple):
 
 
 class _KnownFile(NamedTuple):
-    """A ``present`` location row as the unchanged-file fast path needs it.
+    """A location row as the unchanged-file fast path needs it.
 
     ``file_kind`` comes off the joined ``model`` row and is only used to count
     the file into the right bucket: taking the fast path means nothing was
@@ -486,7 +486,9 @@ class ModelFolderScanner:
         result = FolderScanResult(
             folder_id=folder_id, path=abs_path, state=STATE_PRESENT
         )
-        record = self._describe(abs_path, relpath, {}, result, known_digest=sha256)
+        # A digest that came with the file is newer than the one on its row.
+        known = {} if sha256 else self._returned_files(folder_id, relpath)
+        record = self._describe(abs_path, relpath, known, result, known_digest=sha256)
         if record is None:
             return None
         self._write_batch(folder_id, [record], _utcnow())
@@ -548,6 +550,10 @@ class ModelFolderScanner:
 
         scanned_at = _utcnow()
         known = self._known_files(folder_id)
+        # Read when the first file turns up that is not in *known*. Kept apart
+        # from it: a file on a returned drive still counts as arrived, or an
+        # open shelf keeps showing it as offline.
+        returned: Optional[dict[str, _KnownFile]] = None
         result = FolderScanResult(folder_id=folder_id, path=path, state=STATE_PRESENT)
         blocked: set[str] = set()
         skipped_links: set[str] = set()
@@ -585,11 +591,15 @@ class ModelFolderScanner:
             # written is a model row under a digest nothing will ever match. A
             # file the folder already lists is left to the fast path, so a
             # file being rewritten in place is not swept to `missing`.
-            if relpath not in known and _still_arriving(abs_path):
+            if relpath in known:
+                record = self._describe(abs_path, relpath, known, result)
+            elif _still_arriving(abs_path):
                 result.arriving += 1
                 record = None
             else:
-                record = self._describe(abs_path, relpath, known, result)
+                if returned is None:
+                    returned = self._returned_files(folder_id)
+                record = self._describe(abs_path, relpath, returned, result)
             if record is not None:
                 batch.append(record)
             if batch and (
@@ -718,10 +728,15 @@ class ModelFolderScanner:
         ``model.sha256`` naming bytes that are no longer on disk, in the column
         Civitai lookup and the public ``{sha256}/file`` route both resolve on.
 
-        Only a row that was ``present`` last time is eligible, which is why
-        ``_known_files`` filters on that state: a file that went ``missing`` and
-        came back is a file we did not watch, so size and mtime prove nothing
-        about it (``cp -p`` of different bytes onto the name preserves both).
+        A row that was ``unreachable`` last time is as eligible as a ``present``
+        one. It was once left out on purpose, because nobody had watched its
+        file. But nobody watches a present one between two scans or while the
+        app is closed either, and leaving it out hashed a whole drive again each
+        time it came back. The price is the same for both: a file replaced
+        unseen by one with the same size and mtime keeps its old hash. A row
+        that was ``missing`` is never eligible. Its file was looked for and was
+        not there, so size and mtime prove nothing about the one there now
+        (``cp -p`` of different bytes onto the name preserves both).
 
         The comparison is against *this folder's* row. Trusting another folder's
         row for the same relpath would file one file under another's digest.
@@ -952,31 +967,46 @@ class ModelFolderScanner:
     # -- hub reads --------------------------------------------------------
 
     def _known_files(self, folder_id: int) -> dict[str, _KnownFile]:
-        """Return ``{relpath: _KnownFile}`` for this folder.
+        """Return ``{relpath: _KnownFile}`` for this folder's ``present`` rows.
 
-        ``present`` rows only. These feed ``_describe``'s unchanged-file fast
-        path, and a row that was ``missing`` or ``unreachable`` last time is a
-        file whose bytes nobody watched, so its recorded size and mtime are not
-        evidence that its digest still names what is on disk.
+        They are the files the shelf has, and what ``_describe``'s unchanged-file
+        fast path compares with first. See :meth:`_returned_files` for the rest.
         """
+        return self._read_known(folder_id, "mf.state = ?", STATE_PRESENT)
+
+    def _returned_files(
+        self, folder_id: int, relpath: Optional[str] = None
+    ) -> dict[str, _KnownFile]:
+        """Return ``{relpath: _KnownFile}`` for the files a folder that went away
+        took with it, or only for the one at *relpath*.
+
+        Those are the ``unreachable`` rows, for ``_describe``'s fast path. It
+        must never be given a ``missing`` row, nor one that was ``missing``
+        before the folder went away (``seen_at`` is NULL then, see
+        :meth:`_mark_missing`): the recorded size and mtime of a file that was
+        looked for and was not there are not evidence that its digest names what
+        is on disk now.
+        """
+        where = "mf.state = ? AND mf.seen_at IS NOT NULL"
+        if relpath is None:
+            return self._read_known(folder_id, where, STATE_UNREACHABLE)
+        return self._read_known(
+            folder_id, where + " AND mf.relpath = ?", STATE_UNREACHABLE, relpath
+        )
+
+    def _read_known(
+        self, folder_id: int, where: str, *params: str
+    ) -> dict[str, _KnownFile]:
+        # The columns after relpath are _KnownFile's fields in their order.
         rows = self._hub.fetchall(
-            "SELECT mf.relpath, mf.model_id, mf.file_mtime, m.file_kind, m.file_size, "
+            "SELECT mf.relpath, mf.model_id, m.file_kind, m.file_size, mf.file_mtime, "
             "(m.weights_id IS NOT NULL AND m.base_model_source IS NOT NULL) "
             "AS has_header_facts "
             "FROM model_file mf JOIN model m ON m.id = mf.model_id "
-            "WHERE mf.model_folder_id = ? AND mf.state = ?",
-            (folder_id, STATE_PRESENT),
+            f"WHERE mf.model_folder_id = ? AND {where}",
+            (folder_id, *params),
         )
-        return {
-            row["relpath"]: _KnownFile(
-                model_id=row["model_id"],
-                file_kind=row["file_kind"],
-                file_size=row["file_size"],
-                file_mtime=row["file_mtime"],
-                has_header_facts=bool(row["has_header_facts"]),
-            )
-            for row in rows
-        }
+        return {relpath: _KnownFile(*facts) for relpath, *facts in rows}
 
     # -- hub writes -------------------------------------------------------
 
@@ -1233,7 +1263,9 @@ class ModelFolderScanner:
         link it skipped.
 
         Stamped with this scan's ``seen_at`` as well, so the missing sweep that
-        runs next skips them: they were accounted for, just not read.
+        runs next skips them: they were accounted for, just not read. The stamp
+        hides which of them were ``missing`` before, so they all lose their mtime
+        and are hashed again once they can be read.
         """
         if not blocked:
             return 0
@@ -1244,8 +1276,8 @@ class ModelFolderScanner:
                     # The root itself became unlistable mid-scan. Nothing under
                     # it was seen, so the whole folder is what we could not read.
                     cursor = conn.execute(
-                        "UPDATE model_file SET state = ?, seen_at = ? "
-                        "WHERE model_folder_id = ? AND state != ?",
+                        "UPDATE model_file SET state = ?, seen_at = ?, "
+                        "file_mtime = NULL WHERE model_folder_id = ? AND state != ?",
                         (STATE_UNREACHABLE, scanned_at, folder_id, STATE_REMOVED),
                     )
                 else:
@@ -1254,9 +1286,9 @@ class ModelFolderScanner:
                     # beside it.
                     prefix = relative_dir + os.sep
                     cursor = conn.execute(
-                        "UPDATE model_file SET state = ?, seen_at = ? "
-                        "WHERE model_folder_id = ? AND (relpath = ? "
-                        "OR substr(relpath, 1, ?) = ?) AND state != ?",
+                        "UPDATE model_file SET state = ?, seen_at = ?, "
+                        "file_mtime = NULL WHERE model_folder_id = ? "
+                        "AND (relpath = ? OR substr(relpath, 1, ?) = ?) AND state != ?",
                         (
                             STATE_UNREACHABLE,
                             scanned_at,
@@ -1286,22 +1318,31 @@ class ModelFolderScanner:
         that walked the folder and did not find it. The residual case, a file
         created after a scan walked past it, is a file that scan genuinely never
         saw, and the next scan restores it.
+
+        ``seen_at`` is cleared, and stays so when the folder goes away later and
+        the row turns ``unreachable``. That is how :meth:`_returned_files` knows a
+        file that was already gone by then.
         """
         with self._hub.transaction() as conn:
             cursor = conn.execute(
-                "UPDATE model_file SET state = ? WHERE model_folder_id = ? "
+                "UPDATE model_file SET state = ?, seen_at = NULL "
+                "WHERE model_folder_id = ? "
                 "AND (seen_at IS NULL OR seen_at < ?) AND state NOT IN (?, ?)",
                 (STATE_MISSING, folder_id, scanned_at, STATE_MISSING, STATE_REMOVED),
             )
             return int(cursor.rowcount or 0)
 
     def _lists_files(self, folder_id: int) -> bool:
-        """Whether the folder has a row a missing sweep would demote."""
+        """Whether the folder has a row a missing sweep would demote.
+
+        An ``unreachable`` row without a ``seen_at`` was ``missing`` before.
+        """
         return (
             self._hub.fetchone(
                 "SELECT 1 FROM model_file WHERE model_folder_id = ? "
-                "AND state NOT IN (?, ?) LIMIT 1",
-                (folder_id, STATE_MISSING, STATE_REMOVED),
+                "AND state NOT IN (?, ?) "
+                "AND (seen_at IS NOT NULL OR state != ?) LIMIT 1",
+                (folder_id, STATE_MISSING, STATE_REMOVED, STATE_UNREACHABLE),
             )
             is not None
         )

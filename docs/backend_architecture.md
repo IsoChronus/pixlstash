@@ -11777,8 +11777,9 @@ follows from it.
   the scanner saying "I looked and the file was gone", and it would keep saying
   it about this copy for the rest of the folder's life — so without the
   exclusion the first unattended scan — or the next boot — after a merge destroys
-  the distinction. `_known_files` reads `present` rows only, so a file the owner
-  puts back is re-read and re-registered rather than skipped.
+  the distinction. No `removed` row is compared with a file (`_known_files`,
+  `_returned_files`), so a file the owner puts back is re-read and re-registered
+  rather than skipped.
 - **Only the copies being REMOVED need a folder whose contents are the owner's.**
   That is the one place this differs from the whole-model delete, which refuses a
   model that has *any* copy outside `user`/`managed`. Keeping the copy in the
@@ -13707,6 +13708,22 @@ enough to repeat because a scan of an unchanged folder reads nothing: a file
 whose size and mtime match its row is touched, not hashed (`_describe`'s fast
 path), so a repeat costs one `stat` and one row upsert per model file, committed
 200 at a time. No bytes are read, but the hub is written every pass.
+
+**A drive that comes back is not hashed again.** The fast path compares a file
+with its row if the row was `present` last time (`_known_files`), or `unreachable`
+because the whole folder was away (`_returned_files`).
+`unreachable` was once left out on purpose, because nobody had watched the file.
+Nobody watches a `present` one while the app is closed either, and a returned
+drive then cost a read of every model on it. The lost case is a file replaced
+while the drive was away by one with the same size and mtime: it keeps the old
+hash. A `missing` row is never compared, because its file was looked for and was
+not there. It stays that way when the drive goes away afterwards and the row
+turns `unreachable`, because the sweep clears the `seen_at` of a row it marks
+`missing` (`_mark_missing`) and `_returned_files` leaves out rows without one. A
+subfolder that could not be read loses its mtimes instead
+(`_mark_unreachable_subtrees`), so its files are hashed again. A scan reads the
+`unreachable` rows only when it finds a file that has no `present` row, so the
+ordinary rescan runs no extra query.
 
 **A scan leaves a file that is still arriving.** Scans now run exactly while a
 download is landing, and an adapter hashed half-written is a `model` row under a

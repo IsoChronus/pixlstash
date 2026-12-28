@@ -17,6 +17,7 @@ about the claims the rest of the feature is built on:
 4. **A scan re-derives facts and never overwrites choices.**
 """
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -120,6 +121,36 @@ def digest_at(hub, relpath):
 def on_disk_digest(path):
     with open(path, "rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _count_hashes(monkeypatch):
+    """Return the list that collects the path of every file hashed from here on."""
+    calls = []
+    real = scanner_module.sha256_file
+    monkeypatch.setattr(
+        scanner_module,
+        "sha256_file",
+        lambda path, *stamp: (calls.append(path), real(path, *stamp))[1],
+    )
+    return calls
+
+
+WAYS_AWAY = ["unplugged", "empty mount point"]
+
+
+@contextlib.contextmanager
+def _away(folder, way):
+    """Take the drive at *folder* away for the block, in one of WAYS_AWAY."""
+    elsewhere = folder.with_name("elsewhere")
+    os.rename(folder, elsewhere)
+    if way == "empty mount point":
+        folder.mkdir()
+        # A mount point was made before anything was ever seen in it.
+        os.utime(folder, (0, 0))
+    yield
+    if folder.exists():
+        folder.rmdir()
+    os.rename(elsewhere, folder)
 
 
 class TestAdapters:
@@ -833,6 +864,103 @@ class TestScanCost:
         assert digest_at(hub, "a.safetensors") == on_disk
         assert located(hub)["a.safetensors"]["state"] == STATE_PRESENT
 
+    @pytest.mark.parametrize("way", WAYS_AWAY)
+    def test_a_drive_that_comes_back_keeps_the_hashes_of_its_files(
+        self, hub, scanner, tmp_path, monkeypatch, way
+    ):
+        """Nobody could look while the drive was away, which says as little about
+        its files as the time between two scans does. A file with another size or
+        another time is hashed again, as on any scan."""
+        folder = tmp_path / "models"
+        folder.mkdir()
+        write_adapter(folder / "a.safetensors", name="A")
+        write_checkpoint(folder / "sdxl.safetensors")
+        edited, grown = folder / "edited.safetensors", folder / "grown.safetensors"
+        write_adapter(edited, name="AAAA")
+        write_adapter(grown, name="Grown")
+        folder_id = register_folder(hub, folder)
+        scanner.scan_folder(folder_id, str(folder), "user")
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET sha256 = ? WHERE file_kind = 'checkpoint'",
+                ("c" * 64,),
+            )
+        kept = ["a.safetensors", "sdxl.safetensors"]
+        before = {
+            path: (located(hub)[path]["model_id"], digest_at(hub, path))
+            for path in kept
+        }
+
+        with _away(folder, way):
+            scanner.scan_folder(folder_id, str(folder), "user")
+            states = {row["state"] for row in located(hub).values()}
+            assert states == {STATE_UNREACHABLE}
+        old = os.stat(grown).st_mtime_ns
+        write_adapter(edited, name="BBBB")
+        os.utime(edited, ns=(old + 10**9, old + 10**9))
+        write_adapter(grown, name="Grown", pad=3)
+        os.utime(grown, ns=(old, old))
+        calls = _count_hashes(monkeypatch)
+        result = scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert calls == [str(edited), str(grown)]
+        rows = located(hub)
+        assert {
+            path: (rows[path]["model_id"], digest_at(hub, path)) for path in kept
+        } == before
+        assert {row["state"] for row in rows.values()} == {STATE_PRESENT}
+        # An open shelf only stops showing them as offline when it is told.
+        assert result.arrived_model_ids == sorted(
+            row["model_id"] for row in rows.values()
+        )
+
+    @pytest.mark.parametrize(
+        "way",
+        [
+            *WAYS_AWAY,
+            pytest.param("unreadable subfolder", marks=SKIP_AS_ROOT),
+            "unlistable root",
+        ],
+    )
+    def test_a_file_missing_before_its_drive_went_away_is_rehashed(
+        self, hub, scanner, tmp_path, way
+    ):
+        """It was looked for and was not there, and the drive going away after
+        that must not make its old size and time good evidence again."""
+        folder = tmp_path / "models"
+        drive = folder / "nas"
+        drive.mkdir(parents=True)
+        path = drive / "a.safetensors"
+        write_adapter(path, name="AAAA")
+        write_adapter(drive / "b.safetensors", name="B")
+        folder_id = register_folder(hub, folder)
+        scanner.scan_folder(folder_id, str(folder), "user")
+        old = os.stat(path).st_mtime_ns
+        os.remove(path)
+        assert scanner.scan_folder(folder_id, str(folder), "user").missing == 1
+
+        if way == "unlistable root":
+            # A race no scan can be made to lose, see the removed copy above.
+            scanner._mark_unreachable_subtrees(
+                folder_id, {"."}, scanner_module._utcnow()
+            )
+        elif way == "unreadable subfolder":
+            os.chmod(drive, 0o000)
+            try:
+                scanner.scan_folder(folder_id, str(folder), "user")
+            finally:
+                os.chmod(drive, 0o755)
+        else:
+            with _away(folder, way):
+                scanner.scan_folder(folder_id, str(folder), "user")
+        relpath = os.path.join("nas", "a.safetensors")
+        assert located(hub)[relpath]["state"] == STATE_UNREACHABLE
+        write_adapter(path, name="BBBB")
+        os.utime(path, ns=(old, old))
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert digest_at(hub, relpath) == on_disk_digest(path)
+
     def test_a_file_rewritten_while_it_is_described_is_registered_by_its_new_bytes(
         self, hub, scanner, tmp_path, monkeypatch
     ):
@@ -1416,6 +1544,32 @@ class TestPickingUpALateFile:
             == []
         )
 
+    def test_a_file_on_a_returned_drive_is_found_and_keeps_its_hash(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """A workflow asks before the next scan does. A digest that came with
+        the file is newer than the one the row holds, so it is the one used."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        path, copied = folder / "a.safetensors", folder / "b.safetensors"
+        write_adapter(path, name="A")
+        write_adapter(copied, name="B")
+        folder_id = register_folder(hub, folder)
+        scanner.scan_folder(folder_id, str(folder), "user")
+        with _away(folder, "unplugged"):
+            scanner.scan_folder(folder_id, str(folder), "user")
+        calls = _count_hashes(monkeypatch)
+
+        found = scanner.find_unregistered([(folder_id, str(folder))], {path.name})
+        assert found == [(folder_id, str(path), path.name)]
+        scanner.register_file(*found[0])
+        scanner.register_file(folder_id, str(copied), copied.name, sha256="b" * 64)
+
+        assert calls == []
+        assert located(hub)[path.name]["state"] == STATE_PRESENT
+        assert digest_at(hub, path.name) == on_disk_digest(path)
+        assert digest_at(hub, copied.name) == "b" * 64
+
 
 class TestBaseModelIdentification:
     """The identified base model: written with its source, upgraded only by a
@@ -1779,6 +1933,27 @@ class TestScansThatRunByThemselves:
 
         assert result.state == STATE_PRESENT
         assert result.missing == 1
+        assert located(hub)["a.safetensors"]["state"] == STATE_MISSING
+
+    def test_a_file_missing_before_its_drive_went_away_is_missing_in_an_empty_folder(
+        self, hub, scanner, tmp_path
+    ):
+        """Read as an unmounted drive, it could never be forgotten."""
+        folder = tmp_path / "models"
+        folder.mkdir()
+        write_adapter(folder / "a.safetensors")
+        folder_id = register_folder(hub, folder)
+        scanner.scan_folder(folder_id, str(folder), "user")
+        os.remove(folder / "a.safetensors")
+        _not_empty(folder)
+        assert scanner.scan_folder(folder_id, str(folder), "user").missing == 1
+        with _away(folder, "unplugged"):
+            scanner.scan_folder(folder_id, str(folder), "user")
+        assert located(hub)["a.safetensors"]["state"] == STATE_UNREACHABLE
+
+        os.remove(folder / "notes.txt")
+        scanner.scan_folder(folder_id, str(folder), "user")
+
         assert located(hub)["a.safetensors"]["state"] == STATE_MISSING
 
 
