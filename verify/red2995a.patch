@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 3b298ec8d..d60767eab 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1791,7 +1791,7 @@ _unreadable_folders: dict[str, Optional[int]] = {}
+ 
+ def _warn_unreadable(folder: str, message: str, exc: OSError) -> None:
+     """Log *message* when *folder* starts to fail with this error."""
+-    if _unreadable_folders.get(folder, 0) != exc.errno:
++    if True:
+         _unreadable_folders[folder] = exc.errno
+         logger.warning(message, exc)
+ 

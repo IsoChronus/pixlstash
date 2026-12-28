@@ -1,0 +1,12 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 3b298ec8d..2551b40d2 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1875,7 +1875,6 @@ def file_location_is_unreachable(
+         )
+         return True
+     # Both can be read, so a later error of either is news again.
+-    _unreadable_folders.pop(os.path.dirname(target), None)
+     _unreadable_folders.pop(location, None)
+     return empty
+ 
