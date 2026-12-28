@@ -1,0 +1,13 @@
+diff --git a/pixlstash/tasks/drawn_face_task.py b/pixlstash/tasks/drawn_face_task.py
+index 629da5c75..4e3762fc9 100644
+--- a/pixlstash/tasks/drawn_face_task.py
++++ b/pixlstash/tasks/drawn_face_task.py
+@@ -133,7 +133,7 @@ class DrawnFaceTask(BaseTask):
+                 found[pic.id] = (candidates, w, h, inv_scale)
+         finally:
+             # A stop or an error leaves the rest of the batch unread.
+-            pool.shutdown(cancel_futures=True)
++            pool.shutdown(wait=False, cancel_futures=True)
+ 
+         if not found:
+             return {"changed_count": 0, "picture_ids": []}

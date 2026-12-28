@@ -1,0 +1,25 @@
+diff --git a/pixlstash/tasks/drawn_face_task.py b/pixlstash/tasks/drawn_face_task.py
+index 629da5c75..36b485927 100644
+--- a/pixlstash/tasks/drawn_face_task.py
++++ b/pixlstash/tasks/drawn_face_task.py
+@@ -80,9 +80,8 @@ class DrawnFaceTask(BaseTask):
+         # order. At most this batch is held, at the detector's input size.
+         pool = ThreadPoolExecutor(FaceExtractionTask._PRELOAD_WORKERS)
+         try:
+-            for pic, loaded in zip(
+-                self._pictures, pool.map(self._load, self._pictures)
+-            ):
++            batch = zip(self._pictures, pool.map(self._load, self._pictures))
++            for pic, loaded in batch:
+                 if self._cancel_event.is_set():
+                     break
+                 if loaded is None:
+@@ -133,7 +132,7 @@ class DrawnFaceTask(BaseTask):
+                 found[pic.id] = (candidates, w, h, inv_scale)
+         finally:
+             # A stop or an error leaves the rest of the batch unread.
+-            pool.shutdown(cancel_futures=True)
++            pool.shutdown()
+ 
+         if not found:
+             return {"changed_count": 0, "picture_ids": []}

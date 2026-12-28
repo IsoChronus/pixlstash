@@ -1,0 +1,13 @@
+diff --git a/pixlstash/tasks/drawn_face_task.py b/pixlstash/tasks/drawn_face_task.py
+index 629da5c75..b75dbb9a2 100644
+--- a/pixlstash/tasks/drawn_face_task.py
++++ b/pixlstash/tasks/drawn_face_task.py
+@@ -81,7 +81,7 @@ class DrawnFaceTask(BaseTask):
+         pool = ThreadPoolExecutor(FaceExtractionTask._PRELOAD_WORKERS)
+         try:
+             for pic, loaded in zip(
+-                self._pictures, pool.map(self._load, self._pictures)
++                self._pictures, map(self._load, self._pictures)
+             ):
+                 if self._cancel_event.is_set():
+                     break

@@ -1,0 +1,26 @@
+diff --git a/pixlstash/tasks/drawn_face_task.py b/pixlstash/tasks/drawn_face_task.py
+index 629da5c75..1a6a5283b 100644
+--- a/pixlstash/tasks/drawn_face_task.py
++++ b/pixlstash/tasks/drawn_face_task.py
+@@ -16,7 +16,7 @@ Videos and animated GIFs are marked checked and skipped.
+ 
+ import os
+ import time
+-from concurrent.futures import ThreadPoolExecutor
++from concurrent.futures import ThreadPoolExecutor, as_completed
+ 
+ from sqlmodel import Session, select
+ 
+@@ -80,9 +80,9 @@ class DrawnFaceTask(BaseTask):
+         # order. At most this batch is held, at the detector's input size.
+         pool = ThreadPoolExecutor(FaceExtractionTask._PRELOAD_WORKERS)
+         try:
+-            for pic, loaded in zip(
+-                self._pictures, pool.map(self._load, self._pictures)
+-            ):
++            futures = [pool.submit(self._load, pic) for pic in self._pictures]
++            for pic, future in zip(self._pictures, as_completed(futures)):
++                loaded = future.result()
+                 if self._cancel_event.is_set():
+                     break
+                 if loaded is None:

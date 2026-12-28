@@ -1,0 +1,21 @@
+diff --git a/pixlstash/tasks/drawn_face_task.py b/pixlstash/tasks/drawn_face_task.py
+index 629da5c75..34a120b15 100644
+--- a/pixlstash/tasks/drawn_face_task.py
++++ b/pixlstash/tasks/drawn_face_task.py
+@@ -90,6 +90,7 @@ class DrawnFaceTask(BaseTask):
+                     continue
+                 path, img, inv_scale = loaded
+                 if img is None:
++                    self._mark_unreadable(pic, path, "could not be decoded")
+                     continue
+                 h, w = img.shape[:2]
+                 try:
+@@ -162,8 +163,6 @@ class DrawnFaceTask(BaseTask):
+         ):
+             return None
+         img, inv_scale = ImageUtils.load_image_bgr_reduced(path, MAX_SIDE)
+-        if img is None:
+-            self._mark_unreadable(pic, path, "could not be decoded")
+         return path, img, inv_scale
+ 
+     def _mark_unreadable(self, pic, path: str, why: str, *, error=None) -> None:

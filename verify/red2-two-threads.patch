@@ -1,0 +1,13 @@
+diff --git a/pixlstash/tasks/drawn_face_task.py b/pixlstash/tasks/drawn_face_task.py
+index 629da5c75..0b3e5274f 100644
+--- a/pixlstash/tasks/drawn_face_task.py
++++ b/pixlstash/tasks/drawn_face_task.py
+@@ -78,7 +78,7 @@ class DrawnFaceTask(BaseTask):
+         found: dict = {}
+         # Four threads decode ahead of the detector, which takes the pictures in
+         # order. At most this batch is held, at the detector's input size.
+-        pool = ThreadPoolExecutor(FaceExtractionTask._PRELOAD_WORKERS)
++        pool = ThreadPoolExecutor(2)
+         try:
+             for pic, loaded in zip(
+                 self._pictures, pool.map(self._load, self._pictures)
