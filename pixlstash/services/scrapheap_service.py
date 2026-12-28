@@ -938,6 +938,7 @@ def purge_rows_in_session(
     """Write the permanent-deletion ledger and delete the picture rows.
 
     Logged and deleted in the same transaction so the two can never diverge.
+    *log_records* is emptied once its records are in the ledger.
 
     **The ``deleted`` predicate is re-evaluated HERE, in the same session that
     issues the DELETE, and it is the load-bearing safety property of this
@@ -1079,6 +1080,8 @@ def purge_rows_in_session(
             # One batch. With session.add the ORM reads every new key back, and on
             # SQLite it then sends one INSERT per row.
             session.execute(DeletedFileLog.__table__.insert(), list(new_rows.values()))
+    # All of them are in the ledger, so free them before the DELETE needs memory.
+    log_records.clear()
     # ``deleted`` is repeated in the DELETE itself, not just in the SELECT
     # above: belt-and-braces against anything that could commit between the
     # two statements in this same session.
@@ -1475,8 +1478,11 @@ def other_spellings_in_session(
     if not targets:
         return {}
     found: dict[str, list[str]] = {}
+    # This reads the whole library, so only a part of it is in memory at a time.
     for stored in session.exec(
-        select(Picture.file_path).where(Picture.file_path.is_not(None))
+        select(Picture.file_path)
+        .where(Picture.file_path.is_not(None))
+        .execution_options(yield_per=1000)
     ):
         for path in targets.get(_match_key(stored.replace("\\", "/")), ()):
             if stored != path:
@@ -1537,6 +1543,8 @@ def plan_and_purge_in_session(
     plan = build_purge_plan(
         rows, no_delete_folder_ids, locked_ids, include_protected, retention_guard
     )
+    # The plan has all that is needed from here on, so free the rows.
+    del rows
     # Before the DELETE: the prompt, the hashes and the paths live on the rows
     # that are about to stop existing.
     candidates = collect_ghost_candidates_in_session(session, plan.picture_ids)

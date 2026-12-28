@@ -264,8 +264,10 @@ def collect_ghost_candidates_in_session(
             Picture.workflow_structural_hash,
             Picture.comfyui_positive_prompt,
             Picture.file_path,
-        ).where(Picture.id.in_(scope))
-    ).all()
+        )
+        .where(Picture.id.in_(scope))
+        .execution_options(yield_per=1000)
+    )
     candidates = []
     for row in rows:
         if not row.workflow_instance_hash:
