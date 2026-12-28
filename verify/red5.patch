@@ -1,0 +1,12 @@
+diff --git a/pixlstash/services/layout_move_service.py b/pixlstash/services/layout_move_service.py
+index 78300620c..dde362594 100644
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -1102,6 +1102,7 @@ def _prepare_move(
+     if folder not in claimed and not _destination_stays_inside(
+         root.path, destination_path
+     ):
++        claimed.add(folder)
+         return None, "destination_outside_root"
+     # Two pictures of the same name from two folders can render into one. The
+     # claim set catches the pair inside this batch; ``publish_no_clobber``

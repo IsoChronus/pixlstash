@@ -1,0 +1,14 @@
+diff --git a/pixlstash/services/layout_move_service.py b/pixlstash/services/layout_move_service.py
+index 78300620c..2e8d891e8 100644
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -1968,9 +1968,6 @@ def restore_location(
+         old_stored_path=picture.file_path,
+         sidecars=_sidecar_plan(picture, source, destination, root),
+     )
+-    if applied and is_cached_render(destination) and os.path.exists(destination):
+-        # The name may be held by a render of a picture that has just moved.
+-        drop_left_renders(session, image_root, applied)
+     carried = _move_one_file(move)
+     if carried is None:
+         return False
