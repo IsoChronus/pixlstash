@@ -115,7 +115,7 @@ class MissingFilePurgeTask(BaseTask):
         mounts = ()
         if self._reference_folder_mount_points is not None:
             mounts = self._reference_folder_mount_points()
-        unreachable = 0
+        unreachable = []
         reachable = []
         for pic in missing:
             resolved = resolved_paths[pic.id]
@@ -127,14 +127,9 @@ class MissingFilePurgeTask(BaseTask):
                 # restore would refuse to bring it back: permanent loss of a
                 # file that never went anywhere. Skip until the volume is
                 # back; the next pass will re-examine it.
-                unreachable += 1
-                logger.warning(
-                    "MissingFilePurgeTask: SKIPPING picture %s - its "
-                    "location is unreachable (the library folder holding %s, "
-                    "or a link target's folder, is missing or empty, or a "
-                    "folder on its path cannot be read; unplugged drive, "
-                    "network share or permissions?). Not purging, because the "
-                    "file may still exist.",
+                unreachable.append((pic.id, resolved))
+                logger.debug(
+                    "MissingFilePurgeTask: picture %s at %s is unreachable.",
                     pic.id,
                     resolved,
                 )
@@ -143,10 +138,17 @@ class MissingFilePurgeTask(BaseTask):
         missing = reachable
 
         if unreachable:
+            # One warning for the batch: every pass meets every picture of an
+            # unplugged drive again.
             logger.warning(
-                "MissingFilePurgeTask: %s picture(s) in this batch live at "
-                "unreachable locations and were left untouched.",
-                unreachable,
+                "MissingFilePurgeTask: SKIPPING %s picture(s) in this batch - "
+                "their location is unreachable (the library folder holding "
+                "them, or a link target's folder, is missing or empty, or a "
+                "folder on their path cannot be read; unplugged drive, network "
+                "share or permissions?). Not purging, because the files may "
+                "still exist. The first is picture %s at %s.",
+                len(unreachable),
+                *unreachable[0],
             )
 
         repaired = 0

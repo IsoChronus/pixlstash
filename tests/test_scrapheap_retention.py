@@ -13,6 +13,7 @@ purge that ever runs is the one a test drives explicitly.
 import contextlib
 import errno
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -2651,11 +2652,11 @@ def _picture_on_a_mounted_drive(server, tmp_path, monkeypatch):
     return folder_dir, away_id, away_path, unplug
 
 
-def _purge(server, picture_id):
+def _purge(server, *picture_ids):
     from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 
     pictures = server.vault.db.run_immediate_read_task(
-        lambda s: [s.get(Picture, picture_id)]
+        lambda s: [s.get(Picture, picture_id) for picture_id in picture_ids]
     )
     return MissingFilePurgeTask(
         database=server.vault.db,
@@ -2829,6 +2830,54 @@ def test_a_folder_that_cannot_be_entered_is_named_as_a_cause(server, tmp_path, c
     ]
     assert len(causes) == 2
     assert all("cannot be read" in cause for cause in causes), causes
+
+
+@pytest.mark.parametrize(
+    "locked",
+    [
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                os.name == "nt" or os.getuid() == 0,
+                reason="the permission bits this case removes do not count",
+            ),
+        ),
+        False,
+    ],
+    ids=["cannot-be-entered", "unplugged"],
+)
+def test_the_purge_gives_one_warning_for_all_unreachable_pictures_of_a_batch(
+    server, tmp_path, caplog, locked
+):
+    """Every pass meets all pictures of an unplugged drive again, so a warning
+    for each would fill the log. The one warning gives their number and names
+    the first."""
+    folder = tmp_path / "refs"
+    first_id, first = _make_reference_picture(
+        server, str(folder), "a.png", allow_delete=True
+    )
+    second_id, second = _make_reference_picture(
+        server, str(folder / "sub"), "b.png", allow_delete=True
+    )
+
+    if locked:
+        os.chmod(folder, 0o000)
+    else:
+        os.rename(folder, tmp_path / "unplugged")
+    try:
+        assert _purge(server, first_id, second_id)["purged"] == 0
+    finally:
+        if locked:
+            os.chmod(folder, 0o755)
+
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and str(tmp_path) in r.getMessage()
+    ]
+    assert len(warnings) == 1, warnings
+    assert "SKIPPING 2 picture(s)" in warnings[0]
+    assert f"picture {first_id} at {first}" in warnings[0]
 
 
 def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(

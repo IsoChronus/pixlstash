@@ -1840,7 +1840,9 @@ def file_location_is_unreachable(
         os.stat(target)
     except OSError as exc:
         if exc.errno not in NO_SUCH_FILE_ERRNOS:
-            logger.warning("%s; the file counts as unreachable, not deleted", exc)
+            # Asked for each file of a folder, so not a warning for each: the
+            # caller warns.
+            logger.debug("%s; the file counts as unreachable, not deleted", exc)
             return True
     location = next(
         (root for root in roots if path_is_within(target, root)),
