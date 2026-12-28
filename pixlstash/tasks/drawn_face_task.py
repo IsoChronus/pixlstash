@@ -16,6 +16,7 @@ Videos and animated GIFs are marked checked and skipped.
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from sqlmodel import Session, select
 
@@ -75,63 +76,64 @@ class DrawnFaceTask(BaseTask):
         # picture_id -> None (nothing to look at: mark checked) or
         # (candidates, loaded_w, loaded_h, inv_scale).
         found: dict = {}
-        for pic in self._pictures:
-            if self._cancel_event.is_set():
-                break
-            path = str(
-                ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
-            )
-            ext = os.path.splitext(path)[1].lower()
-            if (
-                ext not in FaceExtractionTask._IMAGE_EXTS
-                or FaceExtractionTask._is_multiframe(path)
+        # Four threads decode ahead of the detector, which takes the pictures in
+        # order. At most this batch is held, at the detector's input size.
+        pool = ThreadPoolExecutor(FaceExtractionTask._PRELOAD_WORKERS)
+        try:
+            for pic, loaded in zip(
+                self._pictures, pool.map(self._load, self._pictures)
             ):
-                found[pic.id] = None
-                continue
-            img, inv_scale = ImageUtils.load_image_bgr_reduced(path, MAX_SIDE)
-            if img is None:
-                self._mark_unreadable(pic, path, "could not be decoded")
-                continue
-            h, w = img.shape[:2]
-            try:
-                boxes = AnimeFaceDetector.detect(session, img)
-            except Exception as exc:
-                # A full card is worth the batch's retry; anything else is this
-                # picture's alone, and must not hold the rest of the pass back.
-                if is_vram_oom(exc):
-                    raise
-                self._mark_unreadable(
-                    pic,
-                    path,
-                    f"failed detection at {w}x{h} ({type(exc).__name__}: {exc})",
-                    error=exc,
-                )
-                continue
-            # After detection, not the decode: a detection that fails for a
-            # reason that clears by itself counts toward the same limit.
-            self._db.unprocessable_images.read_succeeded(pic.id)
-            candidates = []
-            for x1, y1, x2, y2, score in boxes:
-                # Widened and quantised in loaded pixels, exactly as
-                # FaceExtractionTask stores its own boxes, then to source pixels.
-                expanded = Face.expand_face_bbox(
-                    [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
-                )
-                detail = Face.widen_face_bbox(
-                    [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
-                )
-                candidates.append(
-                    (
-                        x1 * inv_scale,
-                        y1 * inv_scale,
-                        x2 * inv_scale,
-                        y2 * inv_scale,
-                        score,
-                        [v * inv_scale for v in expanded],
-                        [v * inv_scale for v in detail],
+                if self._cancel_event.is_set():
+                    break
+                if loaded is None:
+                    found[pic.id] = None
+                    continue
+                path, img, inv_scale = loaded
+                if img is None:
+                    continue
+                h, w = img.shape[:2]
+                try:
+                    boxes = AnimeFaceDetector.detect(session, img)
+                except Exception as exc:
+                    # A full card is worth the batch's retry; anything else is this
+                    # picture's alone, and must not hold the rest of the pass back.
+                    if is_vram_oom(exc):
+                        raise
+                    self._mark_unreadable(
+                        pic,
+                        path,
+                        f"failed detection at {w}x{h} ({type(exc).__name__}: {exc})",
+                        error=exc,
                     )
-                )
-            found[pic.id] = (candidates, w, h, inv_scale)
+                    continue
+                # After detection, not the decode: a detection that fails for a
+                # reason that clears by itself counts toward the same limit.
+                self._db.unprocessable_images.read_succeeded(pic.id)
+                candidates = []
+                for x1, y1, x2, y2, score in boxes:
+                    # Widened and quantised in loaded pixels, exactly as
+                    # FaceExtractionTask stores its own boxes, then to source pixels.
+                    expanded = Face.expand_face_bbox(
+                        [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
+                    )
+                    detail = Face.widen_face_bbox(
+                        [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
+                    )
+                    candidates.append(
+                        (
+                            x1 * inv_scale,
+                            y1 * inv_scale,
+                            x2 * inv_scale,
+                            y2 * inv_scale,
+                            score,
+                            [v * inv_scale for v in expanded],
+                            [v * inv_scale for v in detail],
+                        )
+                    )
+                found[pic.id] = (candidates, w, h, inv_scale)
+        finally:
+            # A stop or an error leaves the rest of the batch unread.
+            pool.shutdown(cancel_futures=True)
 
         if not found:
             return {"changed_count": 0, "picture_ids": []}
@@ -145,6 +147,24 @@ class DrawnFaceTask(BaseTask):
             time.time() - start,
         )
         return {"changed_count": len(gained), "picture_ids": gained}
+
+    def _load(self, pic) -> tuple | None:
+        """Read one picture, on a loader thread, as ``(path, image, inv_scale)``.
+
+        None when the pass has nothing to look at in the file; an image of None
+        when the file could not be decoded, which is marked here.
+        """
+        path = str(ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path))
+        ext = os.path.splitext(path)[1].lower()
+        if (
+            ext not in FaceExtractionTask._IMAGE_EXTS
+            or FaceExtractionTask._is_multiframe(path)
+        ):
+            return None
+        img, inv_scale = ImageUtils.load_image_bgr_reduced(path, MAX_SIDE)
+        if img is None:
+            self._mark_unreadable(pic, path, "could not be decoded")
+        return path, img, inv_scale
 
     def _mark_unreadable(self, pic, path: str, why: str, *, error=None) -> None:
         """Skip the picture until its file changes, and say why.

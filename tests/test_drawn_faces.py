@@ -6,6 +6,8 @@ the model "found"; one optional test runs the real model when it is on disk.
 
 import os
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -23,6 +25,7 @@ from pixlstash.inference.anime_face_detector import (
     merge,
 )
 from pixlstash.server import Server
+from pixlstash.tasks import drawn_face_task
 from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
@@ -415,6 +418,157 @@ def test_a_failed_task_pauses_the_finder(server):
     assert finder._guard(), "a stop or a full GPU paused the pass"
     finder.on_task_complete(task, OSError("x"))
     assert not finder._guard()
+
+
+# ── loading ahead of the detector ────────────────────────────────────────────
+
+
+@pytest.fixture
+def batch(server):
+    """Twelve pictures with a "no face" row each; the colour tells them apart."""
+
+    def create(session: Session):
+        made = [Picture(file_path=f"drawn/batch{n}.png") for n in range(12)]
+        session.add_all(made)
+        session.flush()
+        for pic in made:
+            session.add(Face(picture_id=pic.id, face_index=-1, bbox=None))
+        session.commit()
+        return [Picture(id=pic.id, file_path=pic.file_path) for pic in made]
+
+    for n in range(12):
+        path = ImageUtils.resolve_picture_path(
+            server.vault.image_root, f"drawn/batch{n}.png"
+        )
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Image.new("RGB", (SRC_W, SRC_H), (n * 20,) * 3).save(path)
+    pics = server.vault.db.run_task(create)
+    yield pics
+
+    def remove(session: Session):
+        pids = [pic.id for pic in pics]
+        session.exec(delete(Face).where(Face.picture_id.in_(pids)))
+        session.exec(delete(Picture).where(Picture.id.in_(pids)))
+        session.commit()
+
+    server.vault.db.run_task(remove)
+    for pic in pics:
+        server.vault.db.unprocessable_images.discard(pic.id)
+
+
+def _patch_loader(monkeypatch, around):
+    """Run ``around(number, load)`` in place of the load of picture *number*."""
+    real = ImageUtils.load_image_bgr_reduced
+
+    def load(path, max_side):
+        number = int(os.path.basename(path)[len("batch") : -len(".png")])
+        return around(number, lambda: real(path, max_side))
+
+    monkeypatch.setattr(ImageUtils, "load_image_bgr_reduced", staticmethod(load))
+
+
+def test_four_pictures_load_at_once_and_each_keeps_its_own_faces(
+    server, batch, stub, monkeypatch
+):
+    """Each load waits for the next picture's, so the four end in reverse order."""
+    loaded = [threading.Event() for _ in range(5)]
+    loaded[4].set()
+
+    def around(number, load):
+        assert loaded[number + 1].wait(10), "the next picture was not being loaded"
+        result = load()
+        loaded[number].set()
+        return result
+
+    def detect(session, img):
+        left = 100 + int(img[0, 0, 0])
+        return [[left, 100, left + 100, 200, 0.9]]
+
+    _patch_loader(monkeypatch, around)
+    monkeypatch.setattr(AnimeFaceDetector, "detect", staticmethod(detect))
+    pics = batch[:4]
+    result = DrawnFaceTask(server.vault.db, None, pics)._run_task()
+
+    assert result["picture_ids"] == [pic.id for pic in pics]
+    lefts = [
+        _state(server, pic.id)["faces"][0]["detail_bbox"][0] / 1.25 for pic in pics
+    ]
+    assert [left - lefts[0] for left in lefts] == [0, 20, 40, 60]
+
+
+@pytest.mark.parametrize("ends", ["stopped", "card full"])
+def test_a_batch_that_ends_early_loads_no_more_and_leaves_no_thread(
+    server, batch, stub, monkeypatch, ends
+):
+    """The loads from the third on are held back until the task shuts its pool."""
+    release = threading.Event()
+    started, loaders = [], set()
+
+    class Pool(ThreadPoolExecutor):
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            super().shutdown(wait=False, cancel_futures=cancel_futures)
+            if wait:
+                release.set()
+            super().shutdown(wait=wait)
+
+    def around(number, load):
+        started.append(number)
+        loaders.add(threading.current_thread())
+        if number > 1:
+            release.wait(10)
+        return load()
+
+    task = DrawnFaceTask(server.vault.db, None, batch)
+
+    def detect(session, img):
+        if ends == "card full":
+            raise RuntimeError("CUDA out of memory")
+        task.on_cancel()
+        return []
+
+    monkeypatch.setattr(drawn_face_task, "ThreadPoolExecutor", Pool)
+    _patch_loader(monkeypatch, around)
+    monkeypatch.setattr(AnimeFaceDetector, "detect", staticmethod(detect))
+    try:
+        if ends == "card full":
+            with pytest.raises(RuntimeError, match="out of memory"):
+                task._run_task()
+        else:
+            task._run_task()
+        assert not [thread for thread in loaders if thread.is_alive()]
+    finally:
+        release.set()
+
+    assert max(started) < 6, "pictures were read that nobody waits for"
+    checked = [_state(server, pic.id)["checked"] is not None for pic in batch]
+    assert checked == [ends == "stopped"] + [False] * 11
+
+
+def test_an_unreadable_file_is_held_only_as_it_was_when_it_was_read(
+    server, batch, stub, monkeypatch
+):
+    """Repaired while the batch still runs, the picture is offered again."""
+    cartoon, broken = batch[:2]
+    _write(server, broken.file_path, b"not an image")
+    marked = threading.Event()
+    real = DrawnFaceTask._mark_unreadable
+
+    def mark(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        marked.set()
+
+    def detect(session, img):
+        marked.wait(10)
+        _write(server, broken.file_path)
+        return []
+
+    monkeypatch.setattr(DrawnFaceTask, "_mark_unreadable", mark)
+    monkeypatch.setattr(AnimeFaceDetector, "detect", staticmethod(detect))
+    DrawnFaceTask(server.vault.db, None, [cartoon, broken])._run_task()
+
+    assert _state(server, cartoon.id)["checked"] == DRAWN_FACE_DETECTOR_VERSION
+    assert _state(server, broken.id)["checked"] is None
+    assert not server.vault.db.unprocessable_images.is_suppressed(broken.id)
 
 
 # ── face extraction's write, after a face was drawn ──────────────────────────
