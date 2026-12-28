@@ -1,0 +1,12 @@
+--- a/pixlstash/routes/pictures/_serving.py
++++ b/pixlstash/routes/pictures/_serving.py
+@@ -588,7 +588,8 @@
+                     else:
+                         etag += ORIENTED_CACHE_SUFFIX
+                     etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
+-                    headers["ETag"] = etag
++                    if not wm_bytes:
++                        headers["ETag"] = etag
+                     if request.headers.get("if-none-match") == etag:
+                         return Response(status_code=304, headers=headers)
+                     encoded_bytes, out_mime = derived_render(

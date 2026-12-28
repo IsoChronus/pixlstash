@@ -1,0 +1,10 @@
+--- a/pixlstash/routes/pictures/_serving.py
++++ b/pixlstash/routes/pictures/_serving.py
+@@ -584,7 +584,6 @@
+                     etag = f'W/"{st.st_size}-{st.st_mtime_ns}-{orientation}'
+                     if wm_bytes:
+                         etag += WATERMARK_CACHE_SUFFIX
+-                        etag += f"-{hashlib.sha256(wm_bytes).hexdigest()[:16]}"
+                     else:
+                         etag += ORIENTED_CACHE_SUFFIX
+                     etag += f'{STRIPPED_ETAG_SUFFIX}"' if strip else '"'
