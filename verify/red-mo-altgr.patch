@@ -1,0 +1,10 @@
+--- a/frontend/src/utils/shortcutKeys.js
++++ b/frontend/src/utils/shortcutKeys.js
+@@ -78,6 +78,6 @@
+ export function chordHeld(e) {
+   if (e.metaKey) return true;
+   const types = e.key?.length === 1;
+-  if (types && e.getModifierState?.("AltGraph")) return false;
++  if (e.getModifierState?.("AltGraph")) return false;
+   return Boolean(e.ctrlKey || (e.altKey && !(types && isApplePlatform())));
+ }

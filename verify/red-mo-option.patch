@@ -1,0 +1,9 @@
+--- a/frontend/src/utils/shortcutKeys.js
++++ b/frontend/src/utils/shortcutKeys.js
+@@ -79,5 +79,5 @@
+   if (e.metaKey) return true;
+   const types = e.key?.length === 1;
+   if (types && e.getModifierState?.("AltGraph")) return false;
+-  return Boolean(e.ctrlKey || (e.altKey && !(types && isApplePlatform())));
++  return Boolean(e.ctrlKey || (e.altKey && !isApplePlatform()));
+ }
