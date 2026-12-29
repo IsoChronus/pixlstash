@@ -1127,6 +1127,10 @@ def create_configured_engine(
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
         pool_size=SQLITE_POOL_SIZE,
         max_overflow=SQLITE_POOL_MAX_OVERFLOW,
+        # Each connection has a page cache of its own, and SQLite empties it when
+        # another connection has saved. So the next checkout gets the connection
+        # used last, whose cache is the warm one, instead of the one idle longest.
+        pool_use_lifo=True,
     )
     # A flush whose rows need a server-filled value read back (``library_id``)
     # goes out as one multi-row INSERT ... RETURNING. SQLAlchemy sizes those
