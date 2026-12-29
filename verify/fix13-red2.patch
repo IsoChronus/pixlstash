@@ -1,0 +1,13 @@
+diff --git a/pixlstash/utils/service/smart_set_refresher.py b/pixlstash/utils/service/smart_set_refresher.py
+index 4a6345c9a..c0d1602e4 100644
+--- a/pixlstash/utils/service/smart_set_refresher.py
++++ b/pixlstash/utils/service/smart_set_refresher.py
+@@ -110,7 +110,7 @@ def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]
+                 offset=0,
+                 limit=sys.maxsize,
+                 # An empty list loads every column.
+-                metadata_fields=["id"],
++                metadata_fields=[],
+                 return_ids_only=True,
+                 project_id=project_id,
+             )

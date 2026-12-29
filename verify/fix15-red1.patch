@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/smart_sets.py b/pixlstash/services/smart_sets.py
+index dcd14c6cf..115edc190 100644
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -391,7 +391,7 @@ def member_changes_in_session(
+         rows = bisect_right(held, last) - bisect_left(held, first)
+         # The cheaper read, measured with 1 to 450 ids: looking up an id costs as
+         # much as 1.2 rows of a range, and the table for the lookup as much as 35.
+-        portions.append((join, leave, rows <= 1.2 * len(join + leave) + 35))
++        portions.append((join, leave, False))
+     return portions
+ 
+ 

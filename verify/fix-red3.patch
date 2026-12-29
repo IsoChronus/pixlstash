@@ -1,0 +1,11 @@
+--- a/pixlstash/utils/service/smart_set_refresher.py
++++ b/pixlstash/utils/service/smart_set_refresher.py
+@@ -179,7 +179,7 @@
+         for set_id, query, project_ids in rows:
+             # Only members change during a refresh, and with them which pictures
+             # are in a set's projects. Any other rule matches what it matched.
+-            if set_id in up_to_date and not project_ids and not reads_members(query):
++            if set_id in up_to_date and not reads_members(query):
+                 continue
+             refusal_key = (vault.library_uuid, set_id)
+             try:

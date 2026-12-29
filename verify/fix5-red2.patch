@@ -1,0 +1,11 @@
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -329,7 +329,7 @@
+ 
+ def reads_members(query: str) -> bool:
+     """Whether a change to a set's members can change what this rule matches."""
+-    return any(key in MEMBER_KEYS for key, _ in parse_qsl(query))
++    return False
+ 
+ 
+ def member_changes_in_session(
