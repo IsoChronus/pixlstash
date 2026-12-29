@@ -1,0 +1,10 @@
+--- a/frontend/src/stores/useEntityListsStore.js
++++ b/frontend/src/stores/useEntityListsStore.js
+@@ -114,7 +114,6 @@
+   }
+   function takeRatedPeople() {
+     const ids = ratedPeople;
+-    ratedPeople = new Set();
+     return ids;
+   }
+ 

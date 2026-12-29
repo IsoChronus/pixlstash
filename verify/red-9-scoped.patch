@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useGridScoring.js
++++ b/frontend/src/composables/useGridScoring.js
+@@ -644,7 +644,7 @@
+     }
+ 
+     const answer = await applyScores(scoresPayload);
+-    entityLists.noteRatedPeople(answer?.character_ids ?? []);
++    entityLists.noteRatedPeople(answer?.character_ids);
+ 
+     const scoreMap = new Map(
+       entries.map(([id, score]) => [String(id), Number(score)]),

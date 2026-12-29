@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_crud.py
++++ b/pixlstash/routes/pictures/_crud.py
+@@ -879,7 +879,7 @@
+             # A person's face is cut from their best-rated picture, so these are
+             # the only people whose face this rating can change.
+             character_ids = None
+-            if scope_allowed is None:
++            if True:
+                 character_ids = session.exec(
+                     select(Face.character_id)
+                     .where(

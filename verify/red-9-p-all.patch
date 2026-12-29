@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_crud.py
++++ b/pixlstash/routes/pictures/_crud.py
+@@ -883,7 +883,7 @@
+                 character_ids = session.exec(
+                     select(Face.character_id)
+                     .where(
+-                        Face.picture_id.in_(scope_id_subquery(session, updated_ids)),
++                        Face.picture_id.in_(scope_id_subquery(session, picture_ids)),
+                         Face.character_id.is_not(None),
+                     )
+                     .distinct()
