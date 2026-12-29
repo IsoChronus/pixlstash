@@ -1,0 +1,10 @@
+--- a/frontend/src/vuetifyComponents.js
++++ b/frontend/src/vuetifyComponents.js
+@@ -14,7 +14,6 @@
+   VProgressCircular,
+   VSelect,
+   VSlider,
+-  VSnackbar,
+   VSwitch,
+   VTab,
+   VTabs,

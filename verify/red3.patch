@@ -1,0 +1,10 @@
+--- a/frontend/src/components/widgets/ConfirmDialog.vue
++++ b/frontend/src/components/widgets/ConfirmDialog.vue
+@@ -63,6 +63,7 @@
+     </p>
+ 
+     <template #footer>
++      <v-textarea />
+       <v-checkbox
+         v-if="activeConfirm?.options.onDontShowAgain"
+         v-model="dontShowAgain"
