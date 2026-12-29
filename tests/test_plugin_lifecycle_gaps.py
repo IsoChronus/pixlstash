@@ -288,18 +288,6 @@ def test_a_spillover_engine_runs_the_configured_plugins(monkeypatch, task_name):
     )
 
 
-def test_a_reused_cpu_copy_reads_the_pictures_of_the_open_library(monkeypatch):
-    """After a library switch it looked in the old folder, found no picture and
-    stored an empty description, so the picture was never described."""
-    cpu_copy = types.SimpleNamespace(
-        image_root="/home/me/old", set_tagger_settings=lambda settings: None
-    )
-    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", cpu_copy)
-    engine = DescriptionTask._acquire_cpu_spillover_engine("/home/me/new", {})
-    assert engine is cpu_copy
-    assert engine.image_root == "/home/me/new"
-
-
 @pytest.mark.parametrize("task_class", [TagTask, DescriptionTask])
 def test_one_cpu_copy_serves_every_batch_that_moves_to_the_cpu(monkeypatch, task_class):
     """A batch of more than 8 s closed the copy when it ended, and so did a wait
@@ -342,6 +330,10 @@ def test_one_cpu_copy_serves_every_batch_that_moves_to_the_cpu(monkeypatch, task
         whole_face_crop=lambda: False,
     )
     monkeypatch.setattr(InferenceEngine, "create", lambda **_kwargs: _CpuCopy())
+    monkeypatch.setattr(
+        "pixlstash.tasks.description_task.DescriptionWorkflow",
+        lambda engine, _image_root: engine.description_workflow,
+    )
     monkeypatch.setattr(task_class, "_cpu_spillover_engine", None)
     db = types.SimpleNamespace(
         image_root="/home/me", run_immediate_read_task=lambda *_args: set()
@@ -382,6 +374,58 @@ def test_unloading_every_model_closes_the_cpu_copies_too(
     engine = types.SimpleNamespace(aggressive_unload=lambda: None)
     Vault._release_models(types.SimpleNamespace(_engine=engine))
     assert closed == [True]
+
+
+def test_a_spilled_caption_reads_its_own_librarys_picture(
+    monkeypatch, install_plugins, tmp_path
+):
+    """Libraries are switched in-process and both can hold the same file name.
+    A batch must not read the folder of another library that uses the shared
+    spillover engine, before it or at the same moment."""
+    from pixlstash.inference.engine import InferenceEngine
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    class _PathCaptioner(_StubPlugin):
+        def generate_descriptions(self, image_paths, parameters, stop_event=None):
+            return {path: f"caption of {path}" for path in image_paths}
+
+    def _bare_engine(image_root=None, **_kwargs):
+        return InferenceEngine(
+            "cpu", None, None, None, None, None, None, None, image_root=image_root
+        )
+
+    install_plugins(_PathCaptioner("example_captioner"))
+    monkeypatch.setattr(InferenceEngine, "create", staticmethod(_bare_engine))
+    monkeypatch.setattr(DescriptionTask, "_cpu_spillover_engine", None)
+    acquire = DescriptionTask._acquire_cpu_spillover_engine
+
+    def _acquire_with_another_library_right_after(image_root, settings):
+        engine = acquire(image_root, settings)
+        acquire(str(tmp_path / "other"), settings)
+        return engine
+
+    monkeypatch.setattr(
+        DescriptionTask,
+        "_acquire_cpu_spillover_engine",
+        staticmethod(_acquire_with_another_library_right_after),
+    )
+
+    for library in ("first", "second"):
+        root = tmp_path / library
+        database = types.SimpleNamespace(
+            image_root=str(root), run_immediate_read_task=lambda *_args: set()
+        )
+        picture = types.SimpleNamespace(id=1, file_path="a.png", description=None)
+        task = DescriptionTask(
+            database,
+            DescriptionWorkflow(_engine("example_captioner"), str(root)),
+            [picture],
+        )
+        task.enable_cpu_spillover()
+
+        task._generate_descriptions_batch([picture])
+
+        assert picture.description == f"caption of {root / 'a.png'}"
 
 
 # ----------------------------------------------------------------------
