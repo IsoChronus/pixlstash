@@ -1,0 +1,16 @@
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3270,13 +3270,6 @@
+ // that stays when its row is packed again has its boxes right in the same
+ // render. Measured then, it would still have its old size.
+ function getThumbBoxSize(img, localIdx, el) {
+-  const geo = _justifiedItemGeometry(img, localIdx);
+-  if (geo) {
+-    return {
+-      width: geo.width,
+-      height: geo.cardHeight - justifiedInfoRowExtra.value,
+-    };
+-  }
+   const box = el.parentElement;
+   return box && { width: box.clientWidth, height: box.clientHeight };
+ }

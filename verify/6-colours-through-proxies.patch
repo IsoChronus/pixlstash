@@ -1,0 +1,13 @@
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -108,7 +108,9 @@
+   // every loaded thumbnail does. Rows are only ever replaced, never given a new
+   // stack id in place, so nothing is missed.
+   const stackVisualOrderMap = computed(() => {
+-    const stackIds = rawRows(allGridImages.value).map(getPictureStackId);
++    const stackIds = (allGridImages.value ?? []).map((img) =>
++      getPictureStackId(img?.__v_raw ?? img),
++    );
+     const cols = Math.max(1, gridStore.columns || 1);
+     const result = new Map();
+     let stackAppearanceIndex = 0;

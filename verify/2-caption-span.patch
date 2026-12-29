@@ -1,0 +1,13 @@
+diff --git a/frontend/src/components/views/ImageGrid.vue b/frontend/src/components/views/ImageGrid.vue
+index c9ece656d..5212730ed 100644
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -3026,7 +3026,7 @@ function refreshCaptionedCards() {
+   });
+   captionedIds.clear();
+   if (onScreen.length) {
+-    fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1, { slots: onScreen });
++    fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1);
+   }
+ }
+ 
