@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/pictures/_face_search.py
++++ b/pixlstash/routes/pictures/_face_search.py
+@@ -141,7 +141,7 @@
+     skipped_dim_mismatch = 0
+ 
+     for pic_id, faces in candidates:
+-        comparable = [face for face in faces if len(face[1]) == query_bytes]
++        comparable = [face for face in faces if len(face[1]) // 4 == query_dim]
+         skipped_dim_mismatch += len(faces) - len(comparable)
+         if not comparable:
+             continue

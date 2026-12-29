@@ -1,0 +1,16 @@
+--- a/pixlstash/services/search_query_service.py
++++ b/pixlstash/services/search_query_service.py
+@@ -268,8 +268,11 @@
+ 
+         pic_embs: dict[int, list[tuple[int, bytes]]] = {}
+         for pic_id, face_id, features, _row_pack in rows:
+-            if features:
+-                pic_embs.setdefault(int(pic_id), []).append((int(face_id), features))
++            emb = np.frombuffer(features, dtype=np.float32).copy()
++            if emb.size > 0:
++                pic_embs.setdefault(int(pic_id), []).append(
++                    (int(face_id), emb.tobytes())
++                )
+ 
+         return list(pic_embs.items())
+ 
