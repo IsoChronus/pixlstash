@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4141,7 +4141,7 @@
+ const shownThumbnails = new Map();
+ function showCharacterThumbnail(characterId, request, answer) {
+   const shown = shownThumbnails.get(characterId);
+-  if (request < shown?.request) return; // A later request answered first.
++  if (request + 2 <= lastThumbnailRequest) return;
+   shownThumbnails.set(characterId, { request, etag: answer?.etag });
+   // The answer can be cut from another picture than the list named, because the
+   // choice changed in between. The next list is compared with the picture that

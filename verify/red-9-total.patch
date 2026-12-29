@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4113,7 +4113,6 @@
+   () => entityLists.ratedPeople,
+   ({ size }) => {
+     if (!size || askedEarly + size > askedThumbnails.size / 2) return;
+-    askedEarly += size;
+     fetchRatedThumbnails();
+   },
+ );

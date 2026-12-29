@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4153,7 +4153,6 @@
+   }
+   // A new URL draws the whole sidebar again, so a thumbnail that did not
+   // change keeps the one it has.
+-  if (answer?.etag && answer.etag === shown?.etag) return;
+   // A thumbnail that changed gets a new object URL, and the blob behind the old
+   // one stays in memory until that URL is revoked. The revoke waits for the next
+   // render: until then the row, and the toolbar's similarity-sort avatar (a copy

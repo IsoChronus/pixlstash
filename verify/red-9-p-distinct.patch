@@ -1,0 +1,10 @@
+--- a/pixlstash/routes/pictures/_crud.py
++++ b/pixlstash/routes/pictures/_crud.py
+@@ -886,7 +886,6 @@
+                         Face.picture_id.in_(scope_id_subquery(session, updated_ids)),
+                         Face.character_id.is_not(None),
+                     )
+-                    .distinct()
+                     .order_by(Face.character_id)
+                 ).all()
+ 

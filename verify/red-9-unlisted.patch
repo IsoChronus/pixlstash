@@ -1,0 +1,11 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4100,7 +4100,7 @@
+ // whether the rating changed it.
+ function fetchRatedThumbnails() {
+   for (const id of entityLists.takeRatedPeople()) {
+-    if (askedThumbnails.has(id)) fetchCharacterThumbnail(id);
++    fetchCharacterThumbnail(id);
+   }
+ }
+ 

@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4087,7 +4087,6 @@
+     if (
+       before &&
+       !rated.has(char.id) &&
+-      before.face_picture_id === char.face_picture_id &&
+       before.thumbnail_picture_id === char.thumbnail_picture_id
+     ) {
+       continue;

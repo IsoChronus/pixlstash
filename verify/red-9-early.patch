@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4114,7 +4114,6 @@
+   ({ size }) => {
+     if (!size || askedEarly + size > askedThumbnails.size / 2) return;
+     askedEarly += size;
+-    fetchRatedThumbnails();
+   },
+ );
+ 

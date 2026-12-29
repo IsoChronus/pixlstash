@@ -1,0 +1,11 @@
+--- a/frontend/src/stores/useEntityListsStore.js
++++ b/frontend/src/stores/useEntityListsStore.js
+@@ -120,7 +120,7 @@
+   function takeRatedPeople() {
+     const ids = ratedPeople.value;
+     ratedPeople.value = new Set();
+-    return ids.size > RATED_PEOPLE_AT_ONCE ? new Set() : ids;
++    return ids.size >= RATED_PEOPLE_AT_ONCE ? new Set() : ids;
+   }
+ 
+   // Bumped by reset(). A response tagged with a stale epoch is dropped instead

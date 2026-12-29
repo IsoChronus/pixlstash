@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4090,7 +4090,6 @@
+       before.face_picture_id === char.face_picture_id &&
+       before.thumbnail_picture_id === char.thumbnail_picture_id
+     ) {
+-      continue;
+     }
+     fetchCharacterThumbnail(char.id);
+   }

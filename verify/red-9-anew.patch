@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4062,7 +4062,6 @@
+   if (options?.flashCounts) {
+     flashCountsNextFetch.value = true;
+   }
+-  askedEarly = 0;
+   fetchRatedThumbnails();
+   fetchCharacters();
+   fetchPictureSets();
