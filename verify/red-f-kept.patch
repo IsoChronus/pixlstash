@@ -1,0 +1,13 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+index 056732819..1e3e18ea4 100644
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4112,7 +4112,7 @@ async function fetchCharacterThumbnail(characterId) {
+ const characterThumbnailEtags = new Map();
+ function setCharacterThumbnail(characterId, url, etag) {
+   const previous = characterThumbnails.value[characterId];
+-  characterThumbnailEtags.set(characterId, etag);
++  if (etag) characterThumbnailEtags.set(characterId, etag);
+   characterThumbnails.value[characterId] = url;
+   if (previous) nextTick(() => URL.revokeObjectURL(previous));
+ }
