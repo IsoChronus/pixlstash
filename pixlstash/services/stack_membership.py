@@ -20,7 +20,7 @@ fixed for its reviewed picture while the established face-selection rules choose
 one face for every other live stack member.
 """
 
-from sqlalchemy import func
+from sqlalchemy import func, literal_column
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -29,6 +29,10 @@ from pixlstash.db_models import (
     PictureSetMember,
 )
 from pixlstash.utils.service.scope_table import scope_id_subquery
+
+# Below this many ids, :func:`expand_picture_ids_to_stacks` does not ask how
+# large a part of the library they are: the question costs more than it saves.
+_FEW_IDS = 20
 
 
 def in_a_live_stack(in_scope=None):
@@ -95,30 +99,28 @@ def expand_picture_ids_to_stacks(
         return []
 
     input_scope = scope_id_subquery(session, ids, name="_pixlstash_expand_picture_ids")
-    stack_ids = {
-        int(stack_id)
-        for stack_id in session.exec(
-            select(Picture.stack_id).where(
-                Picture.id.in_(input_scope),
-                Picture.stack_id.is_not(None),
-            )
-        ).all()
-        if stack_id is not None
-    }
-    if stack_ids:
-        stack_scope = scope_id_subquery(
-            session, stack_ids, name="_pixlstash_expand_stack_ids"
-        )
-        # ``deleted`` is checked here, not in the query: with both in one WHERE,
-        # SQLite takes the index on ``deleted`` and reads every picture outside
-        # the Scrapheap.
-        members = session.exec(
-            select(Picture.id, Picture.deleted).where(Picture.stack_id.in_(stack_scope))
-        ).all()
-        ids.update(
-            int(pid) for pid, deleted in members if include_deleted or deleted is False
-        )
+    stacks = select(Picture.stack_id).where(
+        Picture.id.in_(input_scope), Picture.stack_id.is_not(None)
+    )
+    if session.exec(stacks.limit(1)).first() is None:
+        return sorted(ids)
 
+    members = select(Picture.id).where(Picture.stack_id.in_(stacks))
+    if not include_deleted:
+        live = Picture.deleted.is_(False)
+        # SQLite takes the index on ``deleted`` here and reads every picture
+        # outside the Scrapheap. The "+" keeps it off that index. Only when the
+        # ids are a large part of those pictures does that index cost less.
+        if (
+            len(ids) < _FEW_IDS
+            or session.exec(
+                select(Picture.id).where(live).offset(4 * len(ids)).limit(1)
+            ).first()
+            is not None
+        ):
+            live = literal_column("+picture.deleted").is_(False)
+        members = members.where(live)
+    ids.update(session.exec(members).all())
     return sorted(ids)
 
 

@@ -330,3 +330,53 @@ def test_finding_a_pictures_stack_does_not_read_the_whole_library():
     assert found == larger_found == ["seed", "live"]
     assert everyone == ["seed", "live", "gone"]
     assert larger_steps == steps
+
+
+def _expand_covers(live_mates=0, deleted_mates=0, unrelated=0):
+    """Expand 30 pictures, each of a stack of its own with these other members.
+
+    Returns how many pictures were found and the SQLite steps that took.
+    """
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(Picture(file_path=f"other{i}.png") for i in range(unrelated))
+        stacks = [PictureStack() for _ in range(30)]
+        session.add_all(stacks)
+        session.flush()
+        covers = []
+        for stack in stacks:
+            cover, *mates = (
+                Picture(
+                    file_path=f"{stack.id}-{i}.png",
+                    stack_id=stack.id,
+                    deleted=i > live_mates,
+                )
+                for i in range(1 + live_mates + deleted_mates)
+            )
+            covers.append(cover)
+            session.add_all([cover, *mates])
+        session.commit()
+        ids = [cover.id for cover in covers]
+        steps = []
+        connection = session.connection().connection.driver_connection
+        connection.set_progress_handler(lambda: steps.append(1), 1)
+        found = expand_picture_ids_to_stacks(session, ids)
+        connection.set_progress_handler(None, 1)
+        return len(found), len(steps)
+
+
+def test_expanding_a_few_stacks_does_not_read_the_whole_library():
+    found, steps = _expand_covers(live_mates=1, unrelated=200)
+    larger_found, larger_steps = _expand_covers(live_mates=1, unrelated=2000)
+
+    assert found == larger_found == 60
+    assert larger_steps == steps
+
+
+def test_expanding_most_of_a_library_does_not_read_its_deleted_pictures():
+    found, steps = _expand_covers(deleted_mates=2)
+    larger_found, larger_steps = _expand_covers(deleted_mates=20)
+
+    assert found == larger_found == 30
+    assert larger_steps == steps
