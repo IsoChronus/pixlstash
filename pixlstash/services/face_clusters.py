@@ -234,9 +234,11 @@ def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.n
 
 
 def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
+    # Between unit vectors the squared distance is twice the cosine distance, and
+    # scipy works it out faster. Twice the cut gives the same groups.
     return fcluster(
-        linkage(units, method="average", metric="cosine"),
-        t=1.0 - threshold,
+        linkage(units, method="average", metric="sqeuclidean"),
+        t=2.0 * (1.0 - threshold),
         criterion="distance",
     )
 
