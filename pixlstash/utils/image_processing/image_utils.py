@@ -608,8 +608,8 @@ class ImageUtils:
         answer ``True`` for every stored path a picture holds once the move is
         made, *new_stored* included, and for a file that holds a picture's
         bytes (``layout_move_service.pictures_at_renders`` answers both).
-        Without it the renders stay: a caller whose old path can have none
-        passes nothing.
+        Without it the renders stay: a caller whose old path can have none, or
+        that drops them once for many moves, passes nothing.
 
         Returns:
             ``True`` when the new path now has the thumbnail, so the caller can

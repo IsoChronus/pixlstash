@@ -153,9 +153,10 @@ def plan_migration(
         if source is None:
             skipped.append((last_id, "path_outside_root"))
             continue
+        # Popped, so a plan does not keep the facts of pictures it is done with.
         destination = migrate_destination(
             relative_folder(source, root),
-            facets_by_id.get(last_id, {}),
+            facets_by_id.pop(last_id, {}),
             root.layout,
             sweep_unfiled=sweep_unfiled,
         )
@@ -282,15 +283,13 @@ def preview_in_session(
             "tree": [],
         }
 
-    folders: set = set()
     samples: list = []
     collisions: list = []
     picture_count = 0
     collision_count = 0
     reasons: dict = {}
-    # Aggregated off the plan the loop below already builds. The set of
-    # destination folders was being counted and thrown away; these two keep the
-    # same walk's answer per folder instead.
+    # Aggregated off the plan the loop below already builds. ``arriving`` has one
+    # key per destination folder, so it is also where those are counted.
     arriving: Counter = Counter()
     leaving: Counter = Counter()
     cursor = 0
@@ -304,7 +303,6 @@ def preview_in_session(
         )
         for move in plan:
             picture_count += 1
-            folders.add(os.path.dirname(move.destination_path))
             arriving[_stored_folder(move.stored_path)] += 1
             leaving[
                 _stored_folder(
@@ -331,7 +329,7 @@ def preview_in_session(
     return {
         "layout": format_layout(root.layout),
         "picture_count": picture_count,
-        "folder_count": len(folders),
+        "folder_count": len(arriving),
         "samples": samples,
         "collision_count": collision_count,
         "collisions": collisions,

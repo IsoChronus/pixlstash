@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.db_models import (
@@ -2863,6 +2864,384 @@ def test_one_undo_puts_every_migrated_file_back(library):
     assert os.path.isfile(os.path.join(root, "sub", "0002.png"))
 
 
+def _undo_a_viewed_migration(library, ids, beside=(), viewed=True):
+    """Move the pictures *ids* onto the layout, cache a turned copy, and undo.
+
+    No copy is cached if they are not *viewed*.
+
+    *ids* are picture ids by the path each one has now. *beside* are paths where
+    another file turns up after the move. Returns where the move put each
+    picture, by the same paths, and how many statements of the undo compared
+    the path of every picture in the library.
+    """
+    session, root = library["session"], library["root"]
+    plan, _skipped, _examined, _last = migration.plan_migration(session, root)
+    targets = [move.picture_id for move in plan]
+    before = capture_state_in_session(session, targets)
+    migration.apply_moves(session, plan, image_root=root)
+    after = capture_state_in_session(session, targets)
+    operation = record_operation_in_session(
+        session, op_type=engine.OP_LAYOUT_MOVE, before=before, after=after
+    )
+    session.commit()
+    moved = {path: session.get(Picture, pid).file_path for path, pid in ids.items()}
+    for path in moved.values() if viewed else ():
+        cached = ImageUtils.render_cache_path(root, path, ORIENTED_CACHE_SUFFIX)
+        with open(cached, "wb") as handle:
+            handle.write(b"a render")
+    for path in beside:
+        with open(os.path.join(root, path), "wb") as handle:
+            handle.write(b"somebody else's file")
+
+    scans = []
+
+    def count(conn, cursor, statement, parameters, context, executemany):
+        if "lower(picture.file_path)" in statement:
+            scans.append(statement)
+
+    event.listen(session.get_bind(), "before_cursor_execute", count)
+    try:
+        undo_in_session(session, operation.id, image_root=root)
+    finally:
+        event.remove(session.get_bind(), "before_cursor_execute", count)
+    return moved, len(scans)
+
+
+def test_an_undo_asks_once_for_a_hundred_pictures_that_were_viewed(library):
+    session, root = library["session"], library["root"]
+    _settled(library)
+    ids, scans = {}, {}
+    for total in (100, 101):
+        for number in range(len(ids), total):
+            path = f"flat/{number:03}.png"
+            ids[path] = _plant(library, path)
+        moved, scans[total] = _undo_a_viewed_migration(library, ids)
+        for path, picture_id in ids.items():
+            assert session.get(Picture, picture_id).file_path == path
+            assert os.path.isfile(os.path.join(root, path))
+            assert not os.path.exists(os.path.join(root, moved[path]))
+            assert ImageUtils.cached_renders(root, moved[path]) == []
+    assert scans == {100: 1, 101: 2}
+
+
+def test_an_undo_keeps_the_render_of_a_picture_it_could_not_move_back(library):
+    session, root = library["session"], library["root"]
+    _settled(library)
+    ids = {path: _plant(library, path) for path in ("a/0001.png", "b/0002.png")}
+    moved, _scans = _undo_a_viewed_migration(library, ids, beside=["b/0002.png"])
+
+    assert session.get(Picture, ids["a/0001.png"]).file_path == "a/0001.png"
+    assert ImageUtils.cached_renders(root, moved["a/0001.png"]) == []
+    # Its old name is taken, so it stays where the move put it.
+    assert session.get(Picture, ids["b/0002.png"]).file_path == moved["b/0002.png"]
+    assert len(ImageUtils.cached_renders(root, moved["b/0002.png"])) == 1
+
+
+def test_an_undo_keeps_a_picture_that_has_the_name_of_a_render(library):
+    """The database lowers only the ASCII letters of a path, so the name looked
+    for has to keep its other capitals. This row has no hash or size to know
+    the file by."""
+    root = library["root"]
+    _settled(library)
+    named = f"2024 Shoots/Mira/\u00c9cole{ORIENTED_CACHE_SUFFIX}.png"
+    _plant(library, named)
+    ids = {"flat/\u00c9cole.png": _plant(library, "flat/\u00c9cole.png")}
+
+    moved, scans = _undo_a_viewed_migration(library, ids)
+
+    assert moved == {"flat/\u00c9cole.png": "2024 Shoots/Mira/\u00c9cole.png"}
+    assert scans == 1
+    assert os.path.isfile(os.path.join(root, named))
+
+
+def test_an_undo_moves_a_picture_back_to_a_name_that_is_now_a_render(
+    library, monkeypatch
+):
+    """The move put ``000.png`` into the folder that a picture named like its
+    render left, and the render was cached there before the undo of both. The
+    undo looks at each picture once, and asks nothing if none was viewed."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    aled = Character(name="Aled")
+    session.add(aled)
+    session.commit()
+    lookup = engine.pictures_at_renders
+    asked = []
+
+    def note(session, image_root, old_paths, landing=()):
+        asked.append(len(old_paths))
+        return lookup(session, image_root, old_paths, landing)
+
+    monkeypatch.setattr(engine, "pictures_at_renders", note)
+    looks, scans = {}, {}
+    for count, viewed in ((5, True), (20, True), (6, False)):
+        paths = [f"flat/{count}-{number:03}.png" for number in range(count - 1)]
+        named = f"2024 Shoots/Mira/{count}-000{ORIENTED_CACHE_SUFFIX}.png"
+        ids = {path: _plant(library, path) for path in (*paths, named)}
+        face = session.exec(select(Face).where(Face.picture_id == ids[named])).one()
+        face.character_id = aled.id
+        session.add(face)
+        session.commit()
+        asked.clear()
+
+        moved, scans[count] = _undo_a_viewed_migration(library, ids, viewed=viewed)
+
+        # The first look is that of the move. The pictures of the rounds before
+        # are moved and put back once more.
+        looks[count] = asked[1:]
+        assert moved[paths[0]] == f"2024 Shoots/Mira/{count}-000.png"
+        for path, picture_id in ids.items():
+            assert session.get(Picture, picture_id).file_path == path
+            with open(os.path.join(root, path), "rb") as handle:
+                assert handle.read() == path.encode()
+    assert looks == {5: [4, 1], 20: [4, 20, 1], 6: [4, 20, 6, 1]}
+    assert scans == {5: 2, 20: 2, 6: 0}
+
+
+def test_an_undo_holds_one_root_for_the_pictures_of_a_folder(library, tmp_path):
+    session, root = library["session"], library["root"]
+    theirs = str(tmp_path / "theirs")
+    folder = ReferenceFolder(folder=theirs, label="theirs")
+    session.add(folder)
+    session.commit()
+    applied, back = [], []
+    for name in ("a", "b", "c", "d"):
+        picture = session.get(Picture, _plant(library, f"new/{name}.png"))
+        recorded = f"old/{name}.png"
+        if name in "cd":
+            os.makedirs(os.path.join(theirs, "new"), exist_ok=True)
+            outside = os.path.join(theirs, "new", f"{name}.png")
+            os.rename(os.path.join(root, picture.file_path), outside)
+            picture.file_path, picture.reference_folder_id = outside, folder.id
+            session.commit()
+            recorded = os.path.join(theirs, "old", f"{name}.png")
+        back.append(recorded)
+        assert engine.restore_location(
+            session, picture.id, recorded, image_root=root, applied=applied
+        )
+
+    assert [move.stored_path for move in applied] == back
+    assert [move.root.path for move in applied] == [root, root, theirs, theirs]
+    assert [move.root.reference_folder_id for move in applied] == (
+        [None, None, folder.id, folder.id]
+    )
+    assert applied[0].root is applied[1].root
+    assert applied[2].root is applied[3].root
+
+
+def test_the_new_names_are_only_read_beside_a_render(library):
+    session, root = library["session"], library["root"]
+    _plant(library, "flat/000.png")
+    render = f"flat/000{ORIENTED_CACHE_SUFFIX}.png"
+    read = []
+    for expected in (set(), {render}):
+        landing = (read.append(path) or path for path in (render, "flat/001.png"))
+        found = engine.pictures_at_renders(session, root, ["flat/000.png"], landing)
+        assert found == expected
+        assert len(read) == 2 * len(expected)
+        with open(os.path.join(root, render), "wb") as handle:
+            handle.write(b"a picture that landed here")
+
+
+def test_one_lookup_beside_many_renders_finds_every_kind_of_picture(library):
+    """By name, by content, and by size while a row has no content hash. A row
+    is only held against the names if it has the mark of a render, since SQLite
+    sets up a table of its own for that list. The marks are the same two for
+    renders of six file types."""
+    session, root = library["session"], library["root"]
+    kinds = {
+        "name": "png",
+        "content": "jpg",
+        "unsized": "webp",
+        "unhashed": "gif",
+        "render": "bmp",
+        "resized": "tiff",
+    }
+    renders = {
+        kind: f"flat/50%_{kind}{ORIENTED_CACHE_SUFFIX}.{file_type}"
+        for kind, file_type in kinds.items()
+    }
+    renders["name"] = f"flat/50%_name{WATERMARK_CACHE_SUFFIX}.png"
+    keys, sizes = {}, {}
+    os.makedirs(os.path.join(root, "flat"))
+    for length, kind in enumerate(kinds, start=100):
+        path = os.path.join(root, renders[kind])
+        with open(path, "wb") as handle:
+            handle.write(kind.encode().ljust(length))
+        keys[kind] = ImageUtils.calculate_hash_from_file_path(path)
+        sizes[kind] = length
+    session.add_all(
+        [
+            Picture(file_path=renders["name"].upper(), pixel_sha="a", size_bytes=1),
+            Picture(
+                file_path="flat/b.png",
+                pixel_sha=keys["content"],
+                size_bytes=sizes["content"],
+            ),
+            Picture(file_path="flat/c.png", pixel_sha=keys["unsized"]),
+            Picture(file_path="flat/d.png", size_bytes=sizes["unhashed"]),
+            Picture(file_path="flat/e.png", pixel_sha=keys["resized"], size_bytes=1),
+            Picture(file_path="flat/f.png", pixel_sha="f", size_bytes=sizes["render"]),
+        ]
+    )
+    session.commit()
+    compared = []
+    connection = session.connection().connection.driver_connection
+    connection.create_function(
+        "lower", 1, lambda name: compared.append(name) or (name and name.lower())
+    )
+    statements = []
+    connection.set_trace_callback(statements.append)
+    try:
+        found = engine.pictures_at_renders(
+            session,
+            root,
+            [f"flat/50%_{kind}.{file_type}" for kind, file_type in kinds.items()],
+        )
+    finally:
+        connection.set_trace_callback(None)
+        connection.create_function("lower", 1, None)
+
+    assert found == {
+        renders[kind] for kind in ("name", "content", "unsized", "unhashed")
+    }
+    assert compared == [renders["name"].upper()]
+    assert [statement.count(" LIKE ") for statement in statements] == [2]
+
+
+def test_a_plan_checks_a_destination_folder_once(library, monkeypatch):
+    session, root = library["session"], library["root"]
+    _settled(library)
+    resolve = engine.resolve_path_within
+    checked = []
+
+    def count(base_dir, *segments, **options):
+        checked.append(segments)
+        return resolve(base_dir, *segments, **options)
+
+    monkeypatch.setattr(engine, "resolve_path_within", count)
+    checks = {}
+    planted = 0
+    for total in (20, 200):
+        # Each name comes from two folders, so half of them need a suffix.
+        for number in range(planted // 2, total // 2):
+            _plant(library, f"a/{number:03}.png")
+            _plant(library, f"b/{number:03}.png")
+        planted = total
+        checked.clear()
+        plan, skipped, _examined, _last = migration.plan_migration(session, root)
+        assert skipped == []
+        assert len({move.destination_path for move in plan}) == total
+        checks[total] = len(checked)
+    assert checks == {20: 1, 200: 1}
+
+
+def test_a_plan_resolves_one_folder_for_all_the_new_folders_in_it(
+    library, tmp_path, monkeypatch
+):
+    """A folder that does not exist yet cannot be a link, so the nearest one
+    that does answers for all of them. A link beside them is still followed."""
+    _require_symlinks(tmp_path, directory=True)
+    session, root = library["session"], library["root"]
+    _settled(library)
+    outside = tmp_path / "another-volume"
+    outside.mkdir()
+    shoots = os.path.join(root, "2024 Shoots")
+    link = os.path.join(shoots, "Person 3")
+    os.symlink(str(outside), link, target_is_directory=True)
+    ids = []
+    for number in range(6):
+        ids.append(_plant(library, f"a/{number}.png"))
+        person = Character(name=f"Person {number}")
+        session.add(person)
+        session.commit()
+        face = session.exec(select(Face).where(Face.picture_id == ids[-1])).one()
+        face.character_id = person.id
+        session.add(face)
+    session.commit()
+    resolve = engine.resolve_path_within
+    checked = []
+
+    def note(base_dir, *segments, **options):
+        checked.append(os.path.join(*segments))
+        return resolve(base_dir, *segments, **options)
+
+    monkeypatch.setattr(engine, "resolve_path_within", note)
+    plan, skipped, _examined, _last = migration.plan_migration(session, root)
+
+    assert skipped == [(ids[3], "destination_outside_root")]
+    assert [move.picture_id for move in plan] == ids[:3] + ids[4:]
+    assert len({os.path.dirname(move.destination_path) for move in plan}) == 5
+    assert checked == [shoots, link]
+
+
+def test_a_plan_resolves_the_library_folder_once(library, tmp_path, monkeypatch):
+    """Even when every picture goes to a folder of its own that is there already.
+    A library that is reached through a link still takes all of them."""
+    _require_symlinks(tmp_path, directory=True)
+    session, root = library["session"], library["root"]
+    _settled(library)
+    reached = str(tmp_path / "reached-through-a-link")
+    os.symlink(root, reached, target_is_directory=True)
+    ids = []
+    for number in range(4):
+        ids.append(_plant(library, f"a/{number}.png"))
+        os.makedirs(os.path.join(root, "2024 Shoots", f"Person {number}"))
+        person = Character(name=f"Person {number}")
+        session.add(person)
+        session.commit()
+        face = session.exec(select(Face).where(Face.picture_id == ids[-1])).one()
+        face.character_id = person.id
+        session.add(face)
+    session.commit()
+    realpath = os.path.realpath
+    resolved = []
+
+    def note(path, **options):
+        resolved.append(path)
+        return realpath(path, **options)
+
+    monkeypatch.setattr(os.path, "realpath", note)
+    plan, skipped, _examined, _last = migration.plan_migration(session, reached)
+
+    assert skipped == []
+    assert [move.picture_id for move in plan] == ids
+    folders = [os.path.dirname(move.destination_path) for move in plan]
+    assert [path for path in resolved if path in folders] == folders
+    assert resolved.count(reached) == 1
+
+
+def test_a_plan_refuses_every_picture_for_a_linked_folder(library, tmp_path):
+    """A folder that passed answers for itself only, and one that did not
+    answers for nothing."""
+    _require_symlinks(tmp_path, directory=True)
+    session, root = library["session"], library["root"]
+    _settled(library)
+    outside = tmp_path / "another-volume"
+    outside.mkdir()
+    os.symlink(
+        str(outside),
+        os.path.join(root, "2024 Shoots", "Aled"),
+        target_is_directory=True,
+    )
+    aled = Character(name="Aled")
+    session.add(aled)
+    session.commit()
+    linked, plain = [], []
+    for number in range(3):
+        plain.append(_plant(library, f"a/{number}.png"))
+        linked.append(_plant(library, f"b/{number}.png"))
+        face = session.exec(select(Face).where(Face.picture_id == linked[-1])).one()
+        face.character_id = aled.id
+        session.add(face)
+    session.commit()
+
+    plan, skipped, _examined, _last = migration.plan_migration(session, root)
+
+    assert [move.picture_id for move in plan] == plain
+    assert skipped == [(pid, "destination_outside_root") for pid in linked]
+
+
 def test_a_migration_batch_id_is_one_this_route_would_accept_back():
     """Minted here, validated there. The two must not drift apart, or a client
     echoing the id it was given loses the grouping that makes the run one undo."""
@@ -2917,15 +3296,22 @@ def test_the_preview_counts_the_move_without_making_it(library):
     _settled(library)
     filed = _plant(library, "0001.png")
     _plant(library, "0002.png", filed=False)
+    sorted_in = _plant(library, "inbox/0003.png")
 
     preview = migration.preview_in_session(session, root)
 
     assert preview["layout"] == format_layout(DEFAULT_LAYOUT)
     # The fixture's picture is already in place and the unfiled one stays put.
-    assert preview["picture_count"] == 1
+    assert preview["picture_count"] == 2
+    # They leave two folders and go to one.
     assert preview["folder_count"] == 1
     assert preview["samples"] == [
-        {"picture_id": filed, "from": "0001.png", "to": "2024 Shoots/Mira/0001.png"}
+        {"picture_id": filed, "from": "0001.png", "to": "2024 Shoots/Mira/0001.png"},
+        {
+            "picture_id": sorted_in,
+            "from": "inbox/0003.png",
+            "to": "2024 Shoots/Mira/0003.png",
+        },
     ]
     assert preview["collision_count"] == 0
     assert preview["cross_volume_count"] == 0
@@ -3023,9 +3409,11 @@ def test_the_preview_draws_the_tree_the_layout_would_make(library):
     session, root = library["session"], library["root"]
     _drawable_library(library)
 
-    tree = migration.preview_in_session(session, root)["tree"]
+    preview = migration.preview_in_session(session, root)
 
-    assert tree == [
+    # Two of the four pictures share a folder.
+    assert (preview["picture_count"], preview["folder_count"]) == (4, 3)
+    assert preview["tree"] == [
         {
             # The library root itself. Three pictures sit here and two leave;
             # without this row that was invisible (#1161).

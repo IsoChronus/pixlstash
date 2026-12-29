@@ -28,13 +28,16 @@ something we cannot see.
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Callable
+import string
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import cached_property, lru_cache
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, bindparam, func, or_, union_all
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -58,10 +61,16 @@ from pixlstash.db_models.picture_move import (
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
-from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    THUMBNAIL_EXTENSION,
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.path_utils import (
     may_be_file,
     path_is_within,
+    real_path,
     resolve_path_within,
 )
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
@@ -98,6 +107,14 @@ OP_LAYOUT_MOVE = "pictures.layout.move"
 #: can still hold in their head.
 BATCH_SIZE: int = 200
 
+#: How many moves :func:`drop_left_renders` looks up at once. Each lookup reads
+#: the whole picture table, so more is faster; one lookup for thousands of moves
+#: would raise the highest memory use of a large undo by 20 to 40 %.
+RENDER_DROP_BATCH: int = 100
+
+#: What SQLite's ``lower`` does to a text: only the ASCII letters change.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
 
 @dataclass(frozen=True)
 class LayoutRoot:
@@ -116,6 +133,11 @@ class LayoutRoot:
     path: str
     layout: Layout
     reference_folder_id: Optional[int]
+
+    @cached_property
+    def real_path(self) -> str:
+        """*path* with its links resolved, once for all the pictures of a plan."""
+        return real_path(self.path)
 
 
 @dataclass
@@ -436,7 +458,8 @@ def plan_moves(
         if source is None:
             skipped.append((picture.id, "path_outside_root"))
             continue
-        facets = facets_by_id.get(int(picture.id), {})
+        # Popped, so a plan does not keep the facts of pictures it is done with.
+        facets = facets_by_id.pop(int(picture.id), {})
         destination = relocate(
             relative_folder(source, root), facets, root.layout, vocabulary
         )
@@ -450,7 +473,12 @@ def plan_moves(
     return plan, skipped
 
 
-def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
+def _destination_stays_inside(
+    root_path: str,
+    destination_path: str,
+    inside: Optional[set] = None,
+    real_root: Optional[str] = None,
+) -> bool:
     """Whether writing *destination_path* actually lands inside *root_path*.
 
     The rendered components cannot escape lexically - ``folder_name`` strips
@@ -471,15 +499,24 @@ def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
     feature the owner loses. That is why the strict form is affordable here and
     was contentious for rotate, where refusing meant a photo that could not be
     turned at all.
+
+    A plan passes *inside*, the ``(root, folder)`` pairs that have passed so
+    far: they are not resolved again, and what passes here is added. It passes
+    *real_root*, the resolved root, so that is not worked out per picture either.
     """
-    ancestor = os.path.dirname(destination_path)
+    inside = set() if inside is None else inside
+    folder = os.path.dirname(destination_path)
+    if (root_path, folder) in inside:
+        return True
+    ancestor = folder
     while ancestor and not os.path.exists(ancestor):
         parent = os.path.dirname(ancestor)
         if parent == ancestor:
             break
         ancestor = parent
     try:
-        resolve_path_within(root_path, ancestor)
+        if (root_path, ancestor) not in inside:
+            resolve_path_within(root_path, ancestor, real_base=real_root)
     except ValueError as exc:
         logger.error(
             "Layout move: %s resolves through to somewhere outside the library "
@@ -491,6 +528,7 @@ def _destination_stays_inside(root_path: str, destination_path: str) -> bool:
             exc,
         )
         return False
+    inside.update(((root_path, folder), (root_path, ancestor)))
     return True
 
 
@@ -839,6 +877,44 @@ def _carry_thumbnail(
     return ImageUtils.carry_thumbnail(image_root, old_stored, new_stored, is_picture)
 
 
+@lru_cache(maxsize=8)
+def _rows_at_renders(marks: tuple[str, ...]):
+    """The query for the rows a file at a render's name can belong to.
+
+    *marks* is what the names have between the stem and the file type, such as
+    ``_oriented-v2``. There are three of them, so at most seven queries are kept.
+
+    SQLite builds a table of about 100 kB for a list of more than two, once a
+    row gets as far as that list. So a row first has to contain one of the
+    marks, which few do, and the contents go in as rows of their own.
+    """
+    keys = func.json_each(bindparam("keys")).table_valued("value")
+    found = select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes)
+    return union_all(
+        found.where(
+            or_(
+                and_(
+                    or_(
+                        *(
+                            Picture.file_path.contains(mark, autoescape=True)
+                            for mark in marks
+                        )
+                    ),
+                    func.lower(Picture.file_path).in_(
+                        bindparam("names", expanding=True)
+                    ),
+                ),
+                # A row not hashed yet could hold any file of its size.
+                and_(
+                    Picture.pixel_sha.is_(None),
+                    Picture.size_bytes.in_(bindparam("sizes", expanding=True)),
+                ),
+            )
+        ),
+        found.where(Picture.pixel_sha == keys.c.value),
+    )
+
+
 def pictures_at_renders(
     session: Session,
     image_root: Optional[str],
@@ -861,7 +937,7 @@ def pictures_at_renders(
     index, so each query reads the whole table, and there is one query per
     few hundred renders (three bound lists each, under SQLite's cap).
     """
-    landing_names = {path.casefold() for path in landing}
+    landing_names: Optional[set[str]] = None
     pictures: set[str] = set()
     candidates: list[tuple[str, str, int]] = []
     for old_path in old_paths:
@@ -874,6 +950,9 @@ def pictures_at_renders(
                 if may_be_file(path)
             ]
         for stored, path in cached:
+            if landing_names is None:
+                # Most pictures have no render, so most calls never need these.
+                landing_names = {path.casefold() for path in landing}
             if stored.casefold() in landing_names:
                 pictures.add(stored.casefold())
                 continue
@@ -895,20 +974,15 @@ def pictures_at_renders(
     unsized: set[str] = set()
     unhashed: set[int] = set()
     for chunk in chunked(candidates, SQLITE_ID_CHUNK // 3):
+        stored_names = [stored.translate(_ASCII_LOWER) for stored, _, _ in chunk]
+        marks = {os.path.splitext(name[name.rindex("_") :])[0] for name in stored_names}
         rows = session.exec(
-            select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes).where(
-                or_(
-                    func.lower(Picture.file_path).in_(
-                        [func.lower(stored) for stored, _, _ in chunk]
-                    ),
-                    Picture.pixel_sha.in_(sorted({key for _, key, _ in chunk})),
-                    # A row not hashed yet could hold any file of its size.
-                    and_(
-                        Picture.pixel_sha.is_(None),
-                        Picture.size_bytes.in_(sorted({size for _, _, size in chunk})),
-                    ),
-                )
-            )
+            _rows_at_renders(tuple(sorted(marks))),
+            params={
+                "names": stored_names,
+                "sizes": sorted({size for _, _, size in chunk}),
+                "keys": json.dumps(sorted({key for _, key, _ in chunk})),
+            },
         ).all()
         for file_path, row_key, row_size in rows:
             if file_path:
@@ -929,6 +1003,35 @@ def pictures_at_renders(
         ):
             pictures.add(stored.casefold())
     return pictures
+
+
+def drop_left_renders(
+    session: Session, image_root: Optional[str], moves: Sequence[PlannedMove]
+) -> None:
+    """Delete the renders cached beside the paths that *moves* left.
+
+    Worked through ``RENDER_DROP_BATCH`` moves at a time: each batch reads the
+    whole picture table once, and holds no more than its own share in memory.
+    """
+    for batch in chunked(moves, RENDER_DROP_BATCH):
+        left = [move.old_stored_path or move.source_path for move in batch]
+        pictures = pictures_at_renders(
+            session, image_root, left, (move.stored_path for move in batch)
+        )
+        for path in left:
+            ImageUtils.remove_renders(
+                image_root, path, keep=lambda stored: stored.casefold() in pictures
+            )
+
+
+def _names_a_render(path: str) -> bool:
+    """Whether a picture's cached render may have the name *path*.
+
+    Compared caselessly: on Windows and macOS that render holds the name under
+    any spelling of it.
+    """
+    stem, _ = os.path.splitext(path.casefold())
+    return stem.endswith((WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX))
 
 
 def describe_drift(
@@ -1007,7 +1110,7 @@ def plan_match_moves(
             continue
         destination = match_destination(
             relative_folder(source, root),
-            facets_by_id.get(int(picture.id), {}),
+            facets_by_id.pop(int(picture.id), {}),
             root.layout,
             vocabulary,
         )
@@ -1063,6 +1166,9 @@ def _prepare_move(
     not less.
 
     Args:
+        claimed: What the plan has taken so far, added to here: every
+            destination path, and the folders that
+            :func:`_destination_stays_inside` need not resolve again.
         uniquify: Apply :func:`_free_name` to a taken destination instead of
             declining the picture. Phase 4c's whole-library migration only - see
             that function for why the two callers differ.
@@ -1080,7 +1186,9 @@ def _prepare_move(
     destination_path = os.path.join(
         root.path, *destination.split("/"), os.path.basename(source)
     )
-    if not _destination_stays_inside(root.path, destination_path):
+    if not _destination_stays_inside(
+        root.path, destination_path, claimed, root.real_path
+    ):
         return None, "destination_outside_root"
     # Two pictures of the same name from two folders can render into one. The
     # claim set catches the pair inside this batch; ``publish_no_clobber``
@@ -1839,6 +1947,7 @@ def restore_location(
     *,
     image_root: Optional[str],
     applied: Optional[list] = None,
+    undropped: Optional[list] = None,
 ) -> bool:
     """Put a picture's file back at *stored_path*. The undo half of a move.
 
@@ -1862,6 +1971,11 @@ def restore_location(
             later in its transaction raises. An undo renames the file before the
             transaction commits, and a row left naming a path with no file at it
             is what ``MissingFilePurgeTask`` deletes a picture over.
+        undropped: Appended to with the same move, for as long as the renders
+            cached beside the path it left are on disk. They go here, and the
+            list is emptied, before a picture goes back to a name that one of
+            them may hold. The caller hands what is left at the end to
+            :func:`drop_left_renders`.
 
     Returns:
         Whether the file was actually moved.
@@ -1895,6 +2009,9 @@ def restore_location(
         layout=DEFAULT_LAYOUT,
         reference_folder_id=picture.reference_folder_id,
     )
+    if applied and applied[-1].root == root:
+        # Every move is held until the undo commits: one root for them all.
+        root = applied[-1].root
 
     source = absolute_path(picture, root)
     destination = os.path.abspath(
@@ -1946,20 +2063,21 @@ def restore_location(
         old_stored_path=picture.file_path,
         sidecars=_sidecar_plan(picture, source, destination, root),
     )
+    if undropped and _names_a_render(destination):
+        # The name is not free until that render goes. All of them go, so each
+        # move is looked up once, and before a picture stands where they were.
+        drop_left_renders(session, image_root, undropped)
+        undropped.clear()
     carried = _move_one_file(move)
     if carried is None:
         return False
     if applied is not None:
         applied.append(move)
+    if undropped is not None:
+        undropped.append(move)
     picture.file_path = move.stored_path
-    pictures = pictures_at_renders(
-        session, image_root, [move.old_stored_path or source], [move.stored_path]
-    )
     if not _carry_thumbnail(
-        image_root,
-        move.old_stored_path or source,
-        move.stored_path,
-        lambda stored: stored.casefold() in pictures,
+        image_root, move.old_stored_path or source, move.stored_path
     ):
         picture.thumbnail_width = None
         picture.thumbnail_height = None

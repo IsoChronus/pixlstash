@@ -84,7 +84,9 @@ def real_path(path: str | os.PathLike[str]) -> str:
     return _without_added_prefix(path, resolved)
 
 
-def resolve_path_within(base_dir: str, *segments: str) -> str:
+def resolve_path_within(
+    base_dir: str, *segments: str, real_base: str | None = None
+) -> str:
     """Resolve a path and confirm it remains strictly within *base_dir*.
 
     Args:
@@ -93,6 +95,8 @@ def resolve_path_within(base_dir: str, *segments: str) -> str:
             user-supplied values (e.g. filenames from HTTP requests or DB
             rows) and must not escape the root even through ``..`` components
             or symbolic links.
+        real_base: What :func:`real_path` answers for *base_dir*, for a caller
+            that checks many paths against one root. Resolved here if left out.
 
     Returns:
         The resolved absolute path.
@@ -112,7 +116,7 @@ def resolve_path_within(base_dir: str, *segments: str) -> str:
     """
     joined = os.path.join(base_dir, *segments)
     resolved = real_path(joined)
-    safe_base = real_path(base_dir)
+    safe_base = real_path(base_dir) if real_base is None else real_base
     try:
         common = os.path.commonpath([resolved, safe_base])
     except ValueError as exc:

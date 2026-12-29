@@ -86,6 +86,7 @@ from pixlstash.db_models.operation import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import (
+    drop_left_renders,
     restore_location,
     rollback_applied_moves,
 )
@@ -2296,6 +2297,7 @@ def apply_state_in_session(
     vacated_stack_ids: Optional[set[int]] = None,
     image_root: Optional[str] = None,
     applied: Optional[list] = None,
+    undropped: Optional[list] = None,
     skipped: Optional[dict] = None,
     changed: Optional[set[int]] = None,
 ) -> list[int]:
@@ -2338,6 +2340,8 @@ def apply_state_in_session(
             guessed at.
         applied: Optional collector of the file moves made, forwarded to
             ``restore_location`` so a failed restore can move them back.
+        undropped: Optional collector of the moves whose old renders are still
+            on disk, forwarded to ``restore_location``; the caller drops them.
         skipped: Optional collector of the parts with nothing left to write to:
             a picture deleted for good, a face found again, or a set, project or
             person deleted since (:func:`_note_skip`).
@@ -2596,6 +2600,7 @@ def apply_state_in_session(
                             value,
                             image_root=image_root,
                             applied=applied,
+                            undropped=undropped,
                         )
                     except (OSError, ValueError) as exc:
                         logger.error(
@@ -3068,6 +3073,7 @@ def _restore(
         operation.op_type in _POST_RESTORE_HOOKS for operation in operations
     )
     skipped: dict = {}
+    undropped: list = []
     changed: set[int] = set()
     touched: set[int] = set()
     facets: set[str] = set()
@@ -3105,6 +3111,7 @@ def _restore(
                 vacated_stack_ids=vacated_stack_ids,
                 image_root=image_root,
                 applied=applied,
+                undropped=undropped,
                 skipped=skipped,
                 changed=changed,
             )
@@ -3122,6 +3129,7 @@ def _restore(
     delete_emptied_stacks(session, vacated_stack_ids)
     if restacked:
         restacked.update(_settle_restored_stacks(session, restacked, vacated_stack_ids))
+    drop_left_renders(session, image_root, undropped)
     lifecycle = {
         "scrapheaped": sorted(scrapheaped),
         "restored": sorted(restored),
