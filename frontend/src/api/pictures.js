@@ -873,7 +873,8 @@ export async function restoreImpossibleTags(pairs) {
  * @param {Object} [options]
  * @param {boolean} [options.onlyUnscored=false] - leave already-scored
  *   pictures alone.
- * @returns {Promise<Object>} the response body.
+ * @returns {Promise<Object>} the response body; `character_ids` names the
+ *   people on the pictures whose rating changed, or null for a scoped token.
  */
 export async function applyScores(
   scores,

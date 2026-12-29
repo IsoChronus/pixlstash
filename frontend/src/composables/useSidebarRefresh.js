@@ -6,12 +6,19 @@ import { useLockedSetsStore } from "../stores/useLockedSetsStore";
 
 const SIDEBAR_REFRESH_DEBOUNCE_MS = 150;
 const SIDEBAR_REFRESH_PICTURES_DEBOUNCE_MS = 800;
+// A refresh costs the server more with more people, so a script that files
+// pictures one by one would keep it busy with refreshes alone. Three debounced
+// refreshes may follow each other as fast as the debounce lets them. In a longer
+// run they start on average this long apart, for each person in the sidebar.
+const SIDEBAR_REFRESHES_IN_A_ROW = 3;
+const SIDEBAR_REFRESH_GAP_PER_PERSON_MS = 4;
 
 /**
  * Debounced sidebar refreshes.
  *
  * A burst of websocket events would otherwise refetch the sidebar's entity
- * lists once per event; these coalesce that into one refresh. The pictures
+ * lists once per event; these coalesce that into one refresh. With many people
+ * a long run of events also gets pauses between its refreshes. The pictures
  * variant is debounced far longer because it is the expensive one, and it
  * carries a flash flag so the refresh that lands can highlight what changed.
  *
@@ -24,6 +31,9 @@ export function useSidebarRefresh({ sidebarRef }) {
   const lockedSetsStore = useLockedSetsStore();
 
   let sidebarRefreshDebounceTimeout = null;
+  // Each debounced refresh uses up one gap. This is when the gaps of all of them
+  // are over.
+  let gapsOverAt = 0;
   let sidebarRefreshPicturesDebounceTimeout = null;
   let sidebarRefreshPicturesFlash = false;
 
@@ -78,10 +88,17 @@ export function useSidebarRefresh({ sidebarRef }) {
     if (sidebarRefreshDebounceTimeout) {
       clearTimeout(sidebarRefreshDebounceTimeout);
     }
-    sidebarRefreshDebounceTimeout = setTimeout(() => {
-      sidebarRefreshDebounceTimeout = null;
-      refreshSidebar();
-    }, SIDEBAR_REFRESH_DEBOUNCE_MS);
+    const gap =
+      entityListsStore.characters.length * SIDEBAR_REFRESH_GAP_PER_PERSON_MS;
+    const nextAllowed = gapsOverAt - (SIDEBAR_REFRESHES_IN_A_ROW - 1) * gap;
+    sidebarRefreshDebounceTimeout = setTimeout(
+      () => {
+        sidebarRefreshDebounceTimeout = null;
+        gapsOverAt = Math.max(gapsOverAt, performance.now()) + gap;
+        refreshSidebar();
+      },
+      Math.max(SIDEBAR_REFRESH_DEBOUNCE_MS, nextAllowed - performance.now()),
+    );
   }
 
   function refreshSidebarPicturesDebounced(flash) {
