@@ -176,15 +176,21 @@ export async function getCharacterName(id) {
  * a Blob it can turn into an object URL, not a mangled string.
  *
  * @param {number|string} id
- * @returns {Promise<{blob: Blob, etag: string|undefined}>} the image data, and
- *   the mark that stays the same until the image changes, when it can be read.
+ * @returns {Promise<{blob: Blob, etag: string|undefined, pictureId: number}>}
+ *   the image data, the mark that stays the same until the image changes, when
+ *   it can be read, and the picture it was cut for: the `face_picture_id` of the
+ *   people list at the moment of the answer, or NaN when the server names none.
  */
 export async function getCharacterThumbnail(id) {
   const { data, headers } = await apiClient.get(
     charactersUrl(`/${id}/thumbnail`),
     { responseType: "blob" },
   );
-  return { blob: data, etag: headers?.etag };
+  return {
+    blob: data,
+    etag: headers?.etag,
+    pictureId: Number(headers?.["x-face-picture-id"]),
+  };
 }
 
 /**

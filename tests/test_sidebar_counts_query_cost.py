@@ -377,13 +377,10 @@ def test_character_count_queries_do_not_grow_with_the_number_of_characters(env):
         f"count queries grew with the character count: {small.count} for 3 "
         f"characters, {large.count} for 11. The per-character loop is back."
     )
-    # Exactly three: one global, one for the characters counted against their
-    # own primary project, one for the character that has none. Pinned as an
-    # equality so a needle that stops matching cannot pass this test with 0.
-    assert small.count == 3, (
-        f"expected 3 grouped counts (global + primary-project + no-project), "
-        f"got {small.count}"
-    )
+    # Exactly one, for the global count, both project counts and the face.
+    # Pinned as an equality so a needle that stops matching cannot pass this
+    # test with 0.
+    assert small.count == 1, f"expected 1 grouped count, got {small.count}"
 
 
 def test_project_count_queries_do_not_grow_with_the_number_of_projects(env):
@@ -532,6 +529,47 @@ def test_owner_still_gets_every_project_count_including_the_unassigned_one(env):
     assert by_name["LonerChar"]["project_image_count"] == 2
     assert by_name["SharedChar"]["project_image_count"] == 2
     assert by_name["P2OnlyChar"]["project_image_count"] == 1
+
+
+def test_a_share_link_reads_the_face_picture_only_from_its_own_pictures(env):
+    """``face_picture_id`` names a picture, so a link may only be told of one it
+    can open, also when a better or a pinned one lies outside its scope.
+
+    ``SharedChar`` is on pictures of P1, of P2 and of no project. The newest,
+    ``noproject.jpg``, is its best one, and P2's own best one is ``p2b.jpg``.
+    """
+    client, server = env["client"], env["server"]
+    shared = env["characters"]["shared"]
+    both, p1, p2, p2b, noproject, *_rest = env["picture_ids"]
+    anon = TestClient(server.api)
+    project_link = _mint(client, "project", env["projects"]["P2"])
+    person_link = _mint(client, "character", shared)
+
+    def _faces(reader, headers=None):
+        resp = reader.get(
+            f"{API}/characters", params={"include_counts": "true"}, headers=headers
+        )
+        assert resp.status_code == 200, resp.text
+        return {row["name"]: row["face_picture_id"] for row in resp.json()}
+
+    def _pin(picture_id):
+        resp = client.patch(
+            f"{API}/characters/{shared}", json={"thumbnail_picture_id": picture_id}
+        )
+        assert resp.status_code == 200, resp.text
+
+    others = {"LonerChar": env["picture_ids"][5], "P2OnlyChar": p2}
+    assert _faces(client) == {"SharedChar": noproject, **others}
+    assert _faces(anon, person_link) == {"SharedChar": noproject}
+    assert _faces(anon, project_link) == {"SharedChar": p2b, "P2OnlyChar": p2}
+
+    _pin(p1)
+    assert _faces(client) == {"SharedChar": p1, **others}
+    assert _faces(anon, person_link) == {"SharedChar": p1}
+    assert _faces(anon, project_link) == {"SharedChar": p2b, "P2OnlyChar": p2}
+
+    _pin(both)
+    assert _faces(anon, project_link) == {"SharedChar": both, "P2OnlyChar": p2}
 
 
 def test_picture_set_scoped_token_still_gets_an_empty_list(env):

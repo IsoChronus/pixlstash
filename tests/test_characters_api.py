@@ -11,7 +11,7 @@ import tempfile
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from pixlstash.db_models import Face, Picture
+from pixlstash.db_models import Character, Face, Picture
 from pixlstash.routes.characters import _face_thumbnail_crop_box
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
 from pixlstash.server import Server
@@ -603,6 +603,122 @@ def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
             Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
         )
         assert r > 200 and b < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_the_people_list_names_the_picture_the_thumbnail_is_cut_from():
+    """``face_picture_id`` is the picture the thumbnail route picks, after each
+    kind of change that can move it, so a client can ask for a face only when it
+    is a new one. The thumbnail answer names its picture too, also in a 304."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        char_id = client.post("/characters", json={"name": "Listed"}).json()[
+            "character"
+        ]["id"]
+        nobody = client.post("/characters", json={"name": "Nobody"}).json()[
+            "character"
+        ]["id"]
+        colours = {"old": (255, 0, 0), "new": (0, 255, 0), "stranger": (0, 0, 255)}
+
+        def _add(session):
+            ids = {}
+            for name, colour in colours.items():
+                Image.new("RGB", (80, 80), colour).save(
+                    os.path.join(server.vault.image_root, f"{name}.png")
+                )
+                ids[name] = Picture(
+                    file_path=f"{name}.png", format="png", width=80, height=80
+                )
+            # Newer than every still and with the best score.
+            ids["video"] = Picture(
+                file_path="video.mp4", format="mp4", is_video=True, score=5
+            )
+            for name, picture in ids.items():
+                session.add(picture)
+                session.flush()
+                ids[name] = picture.id
+                session.add(
+                    Face(
+                        picture_id=picture.id,
+                        frame_index=0,
+                        face_index=0,
+                        character_id=None if name == "stranger" else char_id,
+                        bbox=[0, 0, 32, 32],
+                    )
+                )
+            session.commit()
+            return ids
+
+        ids = server.vault.db.run_task(_add)
+
+        def _change(**values):
+            def _write(session):
+                for name, columns in values.items():
+                    row = (
+                        session.get(Character, char_id)
+                        if name == "person"
+                        else session.get(Picture, ids[name])
+                    )
+                    for column, value in columns.items():
+                        setattr(row, column, value)
+                    session.add(row)
+                session.commit()
+
+            server.vault.db.run_task(_write)
+
+        def _listed():
+            resp = client.get("/characters", params={"include_counts": "true"})
+            assert resp.status_code == 200, resp.text
+            return {row["id"]: row["face_picture_id"] for row in resp.json()}
+
+        def _check(step, name):
+            assert _listed() == {char_id: ids[name], nobody: None}, step
+            resp = client.get(f"/characters/{char_id}/thumbnail")
+            assert resp.status_code == 200, (step, resp.text)
+            assert resp.headers["x-face-picture-id"] == str(ids[name]), step
+            seen = (
+                Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
+            )
+            assert [part > 128 for part in seen] == [
+                part > 128 for part in colours[name]
+            ], (step, seen)
+            resp = client.get(
+                f"/characters/{char_id}/thumbnail",
+                headers={
+                    "If-None-Match": resp.headers["etag"],
+                    "Origin": "http://localhost:5173",
+                },
+            )
+            assert resp.status_code == 304, step
+            assert resp.headers["x-face-picture-id"] == str(ids[name]), step
+            readable = resp.headers["access-control-expose-headers"]
+            assert "X-Face-Picture-Id" in readable, "a page of another origin"
+
+        _check("no score: the newer still", "new")
+        _change(old={"score": 0})
+        _check("the lowest score beats none", "old")
+        _change(new={"score": 0})
+        _check("the same score: the newer still", "new")
+        _change(old={"score": 3})
+        _check("the higher score", "old")
+        _change(person={"thumbnail_picture_id": ids["new"]})
+        _check("the pinned picture", "new")
+        _change(person={"thumbnail_picture_id": ids["stranger"]})
+        _check("a pinned picture without this person", "old")
+        _change(old={"deleted": True})
+        _check("the best picture is in the scrapheap", "new")
+
+        _change(new={"deleted": True})
+        assert _listed()[char_id] == ids["video"], "only a video is left"
+        _change(video={"deleted": True})
+        assert _listed()[char_id] is None, "no picture is left"
+        assert client.get(f"/characters/{char_id}/thumbnail").status_code == 404
+
+        rows = client.get("/characters").json()
+        assert all(row["face_picture_id"] is None for row in rows), "not asked for"
     finally:
         server.close()
         temp_dir.cleanup()
