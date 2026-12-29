@@ -1,0 +1,12 @@
+diff --git a/pixlstash/services/workflow_ghost_service.py b/pixlstash/services/workflow_ghost_service.py
+index e2967e516..da6fc1166 100644
+--- a/pixlstash/services/workflow_ghost_service.py
++++ b/pixlstash/services/workflow_ghost_service.py
+@@ -266,7 +266,6 @@ def collect_ghost_candidates_in_session(
+             Picture.file_path,
+         )
+         .where(Picture.id.in_(scope))
+-        .execution_options(yield_per=1000)
+     )
+     candidates = []
+     # Many pictures share a workflow, so each of its hashes is held once.

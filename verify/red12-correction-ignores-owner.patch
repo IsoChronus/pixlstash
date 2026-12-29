@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -2279,7 +2279,7 @@
+         logged = _ledger_rows_by_path(session, group)
+         kept_ids: set[int] = set()
+         for path_sha in group:
+-            if path_sha not in owned_path_shas:
++            if False:
+                 # Not written by this purge: it records an earlier permanent
+                 # deletion of some other content that happened to share this path.
+                 logger.warning(

@@ -1,0 +1,10 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -2292,7 +2292,6 @@
+             row_id, file_removed = logged.get(path_sha, (None, False))
+             if file_removed:
+                 kept_ids.add(row_id)
+-        _set_file_removed(session, kept_ids, False)
+         corrected += len(kept_ids)
+     session.commit()
+     if corrected:
