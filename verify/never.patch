@@ -1,0 +1,13 @@
+diff --git a/pixlstash/routes/library_layout.py b/pixlstash/routes/library_layout.py
+index f50630a9e..bb9544f7e 100644
+--- a/pixlstash/routes/library_layout.py
++++ b/pixlstash/routes/library_layout.py
+@@ -636,7 +636,7 @@ def create_router(server) -> APIRouter:
+         if folders:
+             changes = library_folder_changes(server.vault) if changed else {}
+             for folder in folders:
+-                folder["changed_at"] = changes.get(folder["path"])
++                folder["changed_at"] = None
+         return LibraryFoldersResponse(folders=folders)
+ 
+     @router.get(

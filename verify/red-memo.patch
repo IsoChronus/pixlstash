@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/layout_move_service.py b/pixlstash/services/layout_move_service.py
+index 020818160..1669e7b94 100644
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -1230,7 +1230,7 @@ def filed_folders(session: Session, root_path: str, *, with_deleted: bool = Fals
+             else:
+                 path = ""
+             # Nearly every folder is stored as its path: keep one text.
+-            paths[folder] = path = folder if path == folder else path
++            path = folder if path == folder else path
+         if path:
+             yield picture_id, path
+ 

@@ -1,0 +1,136 @@
+diff --git a/pixlstash/services/layout_move_service.py b/pixlstash/services/layout_move_service.py
+index 020818160..bb14588ae 100644
+--- a/pixlstash/services/layout_move_service.py
++++ b/pixlstash/services/layout_move_service.py
+@@ -29,11 +29,9 @@ something we cannot see.
+ from __future__ import annotations
+ 
+ import os
+-from collections import Counter
+ from collections.abc import Callable
+ from dataclasses import dataclass, field
+ from datetime import datetime, timedelta, timezone
+-from itertools import chain
+ from typing import Iterable, Optional
+ 
+ from sqlalchemy import and_, func, or_
+@@ -1192,47 +1190,33 @@ def picture_exists(vault, picture_id: int) -> bool:
+ 
+ 
+ def filed_folders(session: Session, root_path: str, *, with_deleted: bool = False):
+-    """Each library picture filed in a folder of *root_path*, as ``(id, path)``.
++    """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
+ 
+-    ``path`` is the folder's, ``/``-joined from the root down. Read from the
+-    stored paths, never the disk. Reference-folder pictures are left out,
+-    deleted ones too unless *with_deleted*, and so is a picture at the root
+-    itself or one that reaches the root only through a symlink. The path work
+-    is done once per folder.
++    ``parts`` are the folder's names from the root down. Read from the stored
++    paths, never the disk. Reference-folder pictures are left out, deleted ones
++    too unless *with_deleted*, and so is a picture at the root itself or one
++    that reaches the root only through a symlink.
+     """
+     query = select(Picture.id, Picture.file_path).where(
+         Picture.reference_folder_id.is_(None)
+     )
+     if not with_deleted:
+         query = query.where(Picture.deleted.is_(False))
+-    below_root = os.path.join(root_path, "")
+-    paths: dict = {}
+-    # A hundred rows at a time: the session would hold them all.
+-    rows = session.connection().execute(query).partitions(100)
+-    for picture_id, stored in chain.from_iterable(rows):
++    for picture_id, stored in session.exec(query).all():
+         if not stored:
+             continue
+-        folder = os.path.dirname(stored)
+-        path = paths.get(folder)
+-        if path is None:
+-            absolute = os.path.abspath(
+-                folder if os.path.isabs(folder) else os.path.join(root_path, folder)
+-            )
+-            if absolute.startswith(below_root):
+-                path = absolute[len(below_root) :].replace(os.sep, "/")
+-            elif path_is_within(absolute, root_path):
+-                path = os.path.relpath(absolute, root_path).replace(os.sep, "/")
+-                # The root itself, or a path that reached the root only through
+-                # a symlink and so climbs out of it relatively: neither is a
+-                # folder.
+-                if path == "." or f"{path}/".startswith("../"):
+-                    path = ""
+-            else:
+-                path = ""
+-            # Nearly every folder is stored as its path: keep one text.
+-            paths[folder] = path = folder if path == folder else path
+-        if path:
+-            yield picture_id, path
++        absolute = os.path.abspath(
++            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
++        )
++        if not path_is_within(absolute, root_path):
++            continue
++        relative = os.path.relpath(os.path.dirname(absolute), root_path)
++        parts = relative.replace(os.sep, "/").split("/")
++        # The root itself, or a path that reached the root only through a
++        # symlink and so climbs out of it relatively: neither is a folder.
++        if relative in (".", os.curdir) or ".." in parts:
++            continue
++        yield picture_id, parts
+ 
+ 
+ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
+@@ -1266,11 +1250,11 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
+     layout = library_root.layout if library_root is not None else DEFAULT_LAYOUT
+     vocabulary = library_vocabulary(session, [layout])
+ 
+-    counts = Counter(path for _, path in filed_folders(session, root_path))
+-    for path, held in list(counts.items()):
+-        while "/" in path:
+-            path = path.rpartition("/")[0]
+-            counts[path] += held
++    counts: dict = {}
++    for _, parts in filed_folders(session, root_path):
++        for depth in range(1, len(parts) + 1):
++            path = "/".join(parts[:depth])
++            counts[path] = counts.get(path, 0) + 1
+ 
+     ids: dict = {}
+     for facet, model in (
+@@ -1342,11 +1326,11 @@ def library_folder_picture_ids(
+     """
+     if not image_root or not path:
+         return []
+-    below = f"{path}/"
++    wanted = path.split("/")
+     return sorted(
+         picture_id
+-        for picture_id, folder in filed_folders(session, os.path.abspath(image_root))
+-        if folder == path or folder.startswith(below)
++        for picture_id, parts in filed_folders(session, os.path.abspath(image_root))
++        if parts[: len(wanted)] == wanted
+     )
+ 
+ 
+diff --git a/pixlstash/services/picture_changes_service.py b/pixlstash/services/picture_changes_service.py
+index ff74bcb73..df89ae8bb 100644
+--- a/pixlstash/services/picture_changes_service.py
++++ b/pixlstash/services/picture_changes_service.py
+@@ -87,14 +87,11 @@ def folder_changes(session: Session, image_root: str) -> dict[str, float]:
+     """
+     changes = picture_changes(session)
+     newest: dict[str, float] = {}
+-    for picture_id, path in filed_folders(
++    for picture_id, parts in filed_folders(
+         session, os.path.abspath(image_root), with_deleted=True
+     ):
+-        _keep_newest(newest, path, changes.get(picture_id))
+-    for path, when in list(newest.items()):
+-        while "/" in path:
+-            path = path.rpartition("/")[0]
+-            _keep_newest(newest, path, when)
++        for depth in range(1, len(parts) + 1):
++            _keep_newest(newest, "/".join(parts[:depth]), changes.get(picture_id))
+     return newest
+ 
+ 
