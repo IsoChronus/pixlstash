@@ -6,12 +6,18 @@ import { useLockedSetsStore } from "../stores/useLockedSetsStore";
 
 const SIDEBAR_REFRESH_DEBOUNCE_MS = 150;
 const SIDEBAR_REFRESH_PICTURES_DEBOUNCE_MS = 800;
+// The least time between two debounced refreshes, for each person in the
+// sidebar. A refresh costs the server more with more people, so a script that
+// files pictures one by one would keep it busy with refreshes alone. Up to 37
+// people the debounce is the longer of the two.
+const SIDEBAR_REFRESH_GAP_PER_PERSON_MS = 4;
 
 /**
  * Debounced sidebar refreshes.
  *
  * A burst of websocket events would otherwise refetch the sidebar's entity
- * lists once per event; these coalesce that into one refresh. The pictures
+ * lists once per event; these coalesce that into one refresh. With many people
+ * a long run of events also gets a pause between its refreshes. The pictures
  * variant is debounced far longer because it is the expensive one, and it
  * carries a flash flag so the refresh that lands can highlight what changed.
  *
@@ -24,6 +30,7 @@ export function useSidebarRefresh({ sidebarRef }) {
   const lockedSetsStore = useLockedSetsStore();
 
   let sidebarRefreshDebounceTimeout = null;
+  let lastDebouncedRefresh = -Infinity;
   let sidebarRefreshPicturesDebounceTimeout = null;
   let sidebarRefreshPicturesFlash = false;
 
@@ -78,10 +85,17 @@ export function useSidebarRefresh({ sidebarRef }) {
     if (sidebarRefreshDebounceTimeout) {
       clearTimeout(sidebarRefreshDebounceTimeout);
     }
-    sidebarRefreshDebounceTimeout = setTimeout(() => {
-      sidebarRefreshDebounceTimeout = null;
-      refreshSidebar();
-    }, SIDEBAR_REFRESH_DEBOUNCE_MS);
+    const nextAllowed =
+      lastDebouncedRefresh +
+      entityListsStore.characters.length * SIDEBAR_REFRESH_GAP_PER_PERSON_MS;
+    sidebarRefreshDebounceTimeout = setTimeout(
+      () => {
+        sidebarRefreshDebounceTimeout = null;
+        lastDebouncedRefresh = performance.now();
+        refreshSidebar();
+      },
+      Math.max(SIDEBAR_REFRESH_DEBOUNCE_MS, nextAllowed - performance.now()),
+    );
   }
 
   function refreshSidebarPicturesDebounced(flash) {
