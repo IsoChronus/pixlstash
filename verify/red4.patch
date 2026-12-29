@@ -1,0 +1,227 @@
+--- a/frontend/src/api/pictureSets.js
++++ b/frontend/src/api/pictureSets.js
+@@ -1,9 +1,10 @@
+ // Picture sets resource - /picture_sets.
+ //
+-// Membership is joined and left in bulk (`/picture_sets/{id}/members`), which
+-// records ONE undoable operation and skips pictures already there or already
+-// gone. The per-picture routes answer an error for those, so the client does
+-// not call them.
++// Membership is left one picture at a time
++// (`/picture_sets/{id}/members/{pictureId}`) and joined in bulk
++// (`/picture_sets/{id}/members`), which records ONE undoable operation and
++// skips pictures already in the set. The per-picture add answers 400 for one
++// already there, which failed a whole drop, so the client no longer calls it.
+ 
+ import {
+   API_BASE_URL,
+@@ -137,37 +138,30 @@
+ }
+ 
+ /**
+- * Take pictures out of a set, in one request and one undo step. A stacked
+- * picture takes its whole stack out with it.
++ * Remove one picture from a set, and its whole stack with it.
++ *
++ * A 404 means the picture is not in the set. That is what the caller asked for,
++ * and the usual answer for the second picture of one stack.
+  *
+  * @param {number|string} setId
+- * @param {Array<number|string>} pictureIds - pictures not in the set are
+- *   skipped.
++ * @param {number|string} pictureId
+  * @param {Object} [options]
+- * @param {string} [options.batchId] - the gesture this belongs to, from
+- *   `newOperationBatchId`, when it sends other changes too.
+- * @returns {Promise<Object|null>} the response body, whose `removed` counts the
+- *   memberships taken away. Null when the set is gone, which is what the
+- *   caller asked for: nothing of it is left to take out.
++ * @param {string} [options.batchId] - groups several removals into one undo.
++ * @returns {Promise<Object|null>} the response body, or `null` when the picture
++ *   had already left.
+  */
+-export async function removePicturesFromSet(
+-  setId,
+-  pictureIds,
+-  { batchId } = {},
+-) {
++export async function removePictureFromSet(setId, pictureId, { batchId } = {}) {
+   const result = await unwrap(
+-    apiClient.delete(setsUrl(`/${setId}/members`), {
+-      data: { picture_ids: pictureIds },
+-      ...operationBatchHeaders(batchId),
+-      // One request for a selection of any size.
+-      timeout: 0,
+-    }),
++    apiClient.delete(
++      setsUrl(`/${setId}/members/${pictureId}`),
++      operationBatchHeaders(batchId),
++    ),
+   ).catch((err) => {
+     if (err?.response?.status !== 404) throw err;
+-    console.debug(`Set ${setId} was already gone; nothing to take out of it`);
++    console.debug(`Picture ${pictureId} had already left set ${setId}`);
+     return null;
+   });
+-  notifySetMembershipChange(setId, pictureIds, false);
++  notifySetMembershipChange(setId, [pictureId], false);
+   return result;
+ }
+ 
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -1540,7 +1540,7 @@
+   getPictureSet,
+   bulkAddPicturesToSet,
+   listPictureSets,
+-  removePicturesFromSet,
++  removePictureFromSet,
+ } from "../../api/pictureSets";
+ import { getSharedPictureIds, revokeTokensByResource } from "../../api/users";
+ import { listTaggers } from "../../api/taggers";
+@@ -3919,21 +3919,33 @@
+       for (const id of memberIds) idsToRemoveFromSet.add(id);
+     }
+ 
+-    let left = [];
++    let left = new Set();
+     try {
++      // Remove from picture set (all affected IDs in parallel). A refusal waits
++      // for the others, so the refresh below reads what the server ended with.
+       // One id for the whole gesture, the stacks below included, so it is one
+       // undo step.
+       const batchId = newOperationBatchId();
+       const removalIds = [...idsToRemoveFromSet];
+-      await removePicturesFromSet(setId, removalIds, { batchId });
+-      left = removalIds;
++      const removals = await Promise.allSettled(
++        removalIds.map((id) => removePictureFromSet(setId, id, { batchId })),
++      );
++      const refused = removals.find((r) => r.status === "rejected");
++      left = new Set(
++        removalIds
++          .filter((_, i) => removals[i].status === "fulfilled")
++          .map(String),
++      );
+ 
+-      // For expanded stacks: also remove the selected picture(s) from the
+-      // stack itself, so they become standalone images. A refusal above keeps
+-      // them in their stack.
+-      if (stackRemovalsForExpanded.size) {
++      // For expanded stacks: also remove the selected picture(s) that left the
++      // set from the stack itself, so they become standalone images. A refusal
++      // of another picture does not keep these in their stack.
++      const unstacks = [...stackRemovalsForExpanded.entries()]
++        .map(([stackId, ids]) => [stackId, ids.filter((id) => left.has(String(id)))])
++        .filter(([, ids]) => ids.length);
++      if (unstacks.length) {
+         await Promise.all(
+-          [...stackRemovalsForExpanded.entries()].map(([stackId, ids]) =>
++          unstacks.map(([stackId, ids]) =>
+             removeStackMembers(stackId, ids, { batchId }).catch(
+               (err) => {
+                 console.error("Failed to remove from stack:", err);
+@@ -3954,6 +3966,8 @@
+           ),
+         );
+       }
++
++      if (refused) throw refused.reason;
+     } catch (err) {
+       console.error("Failed to remove pictures from set", err);
+       noticeStore.error(
+@@ -3962,7 +3976,7 @@
+       );
+     }
+ 
+-    takeOffGrid(left);
++    takeOffGrid([...left]);
+     await fetchAllGridImages();
+     loadedRanges.value = [];
+     updateVisibleThumbnails();
+--- a/frontend/src/components/views/StudioItem.vue
++++ b/frontend/src/components/views/StudioItem.vue
+@@ -381,7 +381,7 @@
+ import Tooltip from "../widgets/Tooltip.vue";
+ import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
+ import { deletePictures, pictureThumbnailUrl } from "../../api/pictures";
+-import { removePicturesFromSet } from "../../api/pictureSets";
++import { removePictureFromSet } from "../../api/pictureSets";
+ import { getReferencePictures } from "../../api/characters";
+ import { setStudioFavourite, stopUsingSetInStudio } from "../../api/studio";
+ import { useNoticeStore } from "../../stores/useNoticeStore";
+@@ -389,6 +389,7 @@
+ import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
+ import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
+ import { useStudioStore } from "../../stores/useStudioStore";
++import { newOperationBatchId } from "../../utils/apiClient";
+ import { errorMessage } from "../../utils/apiError";
+ import { onMenuKeydown } from "../../utils/menuKeyboard";
+ import { addOutfitToWardrobe, renameCard, withDraws } from "../../utils/studioCardActions";
+@@ -502,16 +503,24 @@
+ async function removeSelected() {
+   const ids = [...selected.value];
+   if (!ids.length) return;
+-  try {
+-    await removePicturesFromSet(props.itemId, ids);
+-    selected.value = [];
+-  } catch (e) {
+-    console.warn("Couldn't take pictures out of the Studio item", props.itemId, ids, e);
+-    noticeStore.error(`Couldn't take ${ids.length} of the pictures out of ${item.value?.name}.`, {
++  const failed = [];
++  // One id for the whole gesture, so it is one undo step.
++  const batchId = newOperationBatchId();
++  for (const id of ids) {
++    try {
++      await removePictureFromSet(props.itemId, id, { batchId });
++    } catch (e) {
++      console.warn("Couldn't take a picture out of the Studio item", props.itemId, id, e);
++      failed.push(id);
++    }
++  }
++  selected.value = failed;
++  emit("changed");
++  if (failed.length) {
++    noticeStore.error(`Couldn't take ${failed.length} of the pictures out of ${item.value?.name}.`, {
+       key: "studio-pics-remove",
+     });
+   }
+-  emit("changed");
+ }
+ 
+ /** Delete the selected pictures: to the Scrapheap, where they can be restored. */
+--- a/frontend/src/components/widgets/AddToEntityControl.vue
++++ b/frontend/src/components/widgets/AddToEntityControl.vue
+@@ -285,7 +285,7 @@
+ import {
+   getPictureSetMembership,
+   bulkAddPicturesToSet,
+-  removePicturesFromSet,
++  removePictureFromSet,
+ } from "../../api/pictureSets";
+ import { getProjectMembership } from "../../api/projects";
+ import {
+@@ -298,7 +298,7 @@
+ import { useSelectionStore } from "../../stores/useSelectionStore";
+ import { ancestorsOf } from "../../utils/setTree.js";
+ import { errorDetail } from "../../utils/apiError";
+-import { API_BASE_URL } from "../../utils/apiClient";
++import { API_BASE_URL, newOperationBatchId } from "../../utils/apiClient";
+ import {
+   assignmentMessage,
+   faceAssignmentOutcome,
+@@ -1363,7 +1363,13 @@
+   statusMessage.value = shouldRemove ? "Removing..." : "Adding...";
+   try {
+     if (shouldRemove) {
+-      await removePicturesFromSet(item.id, idsToRemove);
++      // One id for the whole gesture, so it is one undo step.
++      const batchId = newOperationBatchId();
++      await Promise.all(
++        idsToRemove.map((id) =>
++          removePictureFromSet(item.id, id, { batchId }),
++        ),
++      );
+       statusMessage.value = `Removed from ${item.name}`;
+       emit("added", {
+         setId: item.id,

@@ -1,0 +1,25 @@
+--- a/pixlstash/authz/registry.py
++++ b/pixlstash/authz/registry.py
+@@ -1762,10 +1762,7 @@
+         _OWNER,
+         justification="Bulk replace set members; PUT blocked for READ tokens; owner only",
+     ),
+-    ("DELETE", "/api/v1/picture_sets/{id}/members"): RoutePolicy(
+-        _OWNER,
+-        justification="Bulk remove set members; DELETE blocked for READ tokens; owner only",
+-    ),
++    ("DELETE", "/api/v1/picture_sets/{id}/members"): RoutePolicy(_SET, id_param="id"),
+     # ── projects.py ─────────────────────────────────────────────────────────
+     ("GET", "/api/v1/projects"): _LIST_AWARE,
+     ("GET", "/api/v1/projects/{id_or_name}"): RoutePolicy(
+--- a/pixlstash/auth.py
++++ b/pixlstash/auth.py
+@@ -4295,7 +4295,7 @@
+                     )
+                 if token_scope.scope not in WRITE_ENABLED_SCOPES:
+                     if (
+-                        request.method not in ("GET", "HEAD", "OPTIONS")
++                        request.method not in ("GET", "HEAD", "OPTIONS", "DELETE")
+                         and routed_path not in READ_SAFE_POST_PATHS
+                     ):
+                         return JSONResponse(
