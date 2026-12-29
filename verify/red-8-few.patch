@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -10,7 +10,7 @@
+ // sidebar. A refresh costs the server more with more people, so a script that
+ // files pictures one by one would keep it busy with refreshes alone. Up to 37
+ // people the debounce is the longer of the two.
+-const SIDEBAR_REFRESH_GAP_PER_PERSON_MS = 4;
++const SIDEBAR_REFRESH_GAP_PER_PERSON_MS = 10;
+ 
+ /**
+  * Debounced sidebar refreshes.

@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -30,7 +30,7 @@
+   const lockedSetsStore = useLockedSetsStore();
+ 
+   let sidebarRefreshDebounceTimeout = null;
+-  let lastDebouncedRefresh = -Infinity;
++  let lastDebouncedRefresh = 0;
+   let sidebarRefreshPicturesDebounceTimeout = null;
+   let sidebarRefreshPicturesFlash = false;
+ 

@@ -1,0 +1,11 @@
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -123,7 +123,7 @@
+   });
+ 
+   return {
+-    refreshSidebar,
++    refreshSidebar: refreshSidebarDebounced,
+     refreshSidebarDebounced,
+     refreshSidebarPicturesDebounced,
+   };
