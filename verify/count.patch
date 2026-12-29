@@ -1,0 +1,106 @@
+--- a/tests/test_scrapheap_retention.py	2026-12-28 18:18:25.904284838 -0600
++++ b/tests/test_scrapheap_retention.py	2026-12-28 18:18:25.922969042 -0600
+@@ -4681,3 +4681,103 @@
+         workflow_ghost_service.read_ghost_retention({"workflow_ghost_retention": "?"})
+         == workflow_ghost_service.GHOST_RETENTION_OFF
+     )
++
++
++@pytest.mark.parametrize("unplugged", [False, True])
++def test_zz_count(server, tmp_path, unplugged, monkeypatch):
++    """Statements, SQLite steps and time of one purge; no assertion on them."""
++    import threading
++    import time
++
++    client = _client(server)
++    folder = tmp_path / "drive"
++    if not unplugged:
++        folder.mkdir()
++        (folder / "still-here.txt").write_text("the drive is there")
++
++    def _insert_folder(session: Session):
++        row = ReferenceFolder(folder=str(folder), allow_delete_file=True, status="active")
++        session.add(row)
++        session.commit()
++        return row.id
++
++    folder_id = server.vault.db.run_task(_insert_folder)
++    real, step = scrapheap_service.plan_and_purge_in_session, []
++
++    def _timed(*a, **kw):
++        t = time.perf_counter()
++        try:
++            return real(*a, **kw)
++        finally:
++            step.append((time.perf_counter() - t) * 1e3)
++
++    monkeypatch.setattr(scrapheap_service, "plan_and_purge_in_session", _timed)
++    engine = server.vault.db._engine
++
++    def _purge(count, tag, counted=False):
++        def _insert(session: Session):
++            session.execute(
++                insert(Picture),
++                [
++                    {
++                        "file_path": str(folder / f"{tag}-{n}.png"),
++                        "reference_folder_id": folder_id,
++                        "format": "PNG",
++                        "deleted": True,
++                        "deleted_at": datetime.now(timezone.utc),
++                    }
++                    for n in range(count)
++                ],
++            )
++            session.commit()
++
++        server.vault.db.run_task(_insert)
++        token = _confirm_token(client)
++        calls, starts, rows = [], [], []
++
++        def _record(conn, cursor, statement, _params, _context, _many):
++            calls.append(statement)
++            cursor.row_factory = lambda _c, row: (rows.append(1), row)[1]
++            conn.connection.dbapi_connection.set_trace_callback(starts.append)
++
++        if counted:
++            event.listen(engine, "before_cursor_execute", _record)
++        t = time.perf_counter()
++        try:
++            body = _delete_forever(client, False, confirm_token=token)
++        finally:
++            took = (time.perf_counter() - t) * 1e3
++            if counted:
++                event.remove(engine, "before_cursor_execute", _record)
++                for _ in range(1):
++                    server.vault.db.run_task(
++                        lambda s: s.connection().connection.dbapi_connection.set_trace_callback(None)
++                    )
++        assert body["deleted_count"] == count, body
++        return len(calls), len(starts), len(rows), took
++
++    _purge(20, "warm")
++    where = "unplugged" if unplugged else "files gone"
++    for count in (1000, 2000, 3000):
++        c, s, r, _ = _purge(count, f"c{count}", counted=True)
++        print(f"ZZ count {where} {count} pictures: {c} statements, {s} starts, {r} rows, {s + r} steps")
++    for busy in (False, True):
++        stop = threading.Event()
++
++        def _loop():
++            x = 0
++            while not stop.is_set():
++                x += 1
++
++        thread = threading.Thread(target=_loop, daemon=True)
++        if busy:
++            thread.start()
++        try:
++            for n in range(3):
++                step.clear()
++                took = _purge(2000, f"t{busy}{n}")[3]
++                print(f"ZZ time {where} busy={busy} 2000 pictures: writer {step[0]:.0f} ms, whole {took:.0f} ms")
++        finally:
++            stop.set()
++            if busy:
++                thread.join()
