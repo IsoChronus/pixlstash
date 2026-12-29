@@ -1169,11 +1169,11 @@ def create_router(server) -> APIRouter:
         summary="Upload an attachment to a project",
         response_model=ProjectAttachmentResponse,
     )
-    async def upload_attachment(request: Request, project_id: int, file: UploadFile):
+    def upload_attachment(request: Request, project_id: int, file: UploadFile):
         server.auth.require_user_id(request)
 
         max_bytes = max_attachment_bytes(server)
-        contents = await file.read()
+        contents = file.file.read()
         if len(contents) > max_bytes:
             raise HTTPException(
                 status_code=413,
@@ -1192,8 +1192,8 @@ def create_router(server) -> APIRouter:
         # The project's identity, not just its id: the file is written between
         # this read and the insert, and a project deleted meanwhile can have its
         # id handed to a new one, which must not receive this upload.
-        created_at = server.vault.db.run_task(
-            project_created_at, project_id, priority=DBPriority.IMMEDIATE
+        created_at = server.vault.db.run_immediate_read_task(
+            project_created_at, project_id
         )
 
         att_dir = _attachments_dir(project_id)

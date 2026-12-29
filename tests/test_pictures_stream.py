@@ -10,12 +10,14 @@ case.
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
 import os
 import tempfile
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
@@ -26,9 +28,17 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
+from pixlstash.db_models import (
+    Character,
+    Face,
+    Picture,
+    PictureSet,
+    PictureStack,
+    Project,
+)
 from pixlstash.db_models.tag import Tag
 from pixlstash.event_types import EventType
+from pixlstash.image_plugins.service import _load_input_images
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.server import Server
 from pixlstash.tasks.base_task import TaskStatus
@@ -67,6 +77,34 @@ def shared_server():
         server.close()
         tmp.cleanup()
         gc.collect()
+
+
+@contextmanager
+def _held_writer(server):
+    """Keep the vault's writer busy until the block ends."""
+    release, started = threading.Event(), threading.Event()
+
+    def long_low_slice(_session):
+        started.set()
+        assert release.wait(timeout=20)
+
+    held = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    try:
+        # Generous: the shared server's own background work may be queued ahead.
+        assert started.wait(timeout=20)
+        yield
+        assert held.done() is False
+    finally:
+        release.set()
+        held.result(timeout=5)
+
+
+def _loop_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def _seed_pictures(server, total: int, hidden_every: int | None = None):
@@ -615,6 +653,117 @@ def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
         release_writer.set()
         executor.shutdown(wait=True)
         writer_future.result(timeout=20)
+
+
+def test_a_drop_and_a_filter_read_their_input_while_the_writer_is_held(shared_server):
+    """Opening an import and loading a filter's pictures skip the writer queue."""
+    client, server = shared_server
+    file_path = os.path.join(server.vault.image_root, "held_writer_filter.png")
+    Image.new("RGB", (4, 3), (10, 20, 30)).save(file_path)
+
+    def _insert(session):
+        rows = [
+            Picture(file_path="held_writer_filter.png", format="png"),
+            PictureSet(name="Held Writer Drop"),
+            PictureSet(name="Held Writer Locked Drop", locked=True),
+            Character(name="Held Writer Drop Person"),
+            Project(name="Held Writer Drop Project"),
+        ]
+        session.add_all(rows)
+        session.commit()
+        return [int(row.id) for row in rows]
+
+    picture_id, set_id, locked_id, character_id, project_id = server.vault.db.run_task(
+        _insert
+    )
+
+    def _open(**target):
+        return client.post("/pictures/import/staging", json=target)
+
+    with ThreadPoolExecutor(max_workers=6) as executor, _held_writer(server):
+        opened = executor.submit(
+            _open, set_id=set_id, character_id=character_id, project_id=project_id
+        )
+        refused = {
+            name: executor.submit(_open, **{name: 987654})
+            for name in ("set_id", "character_id", "project_id")
+        }
+        locked = executor.submit(_open, set_id=locked_id)
+        loaded = executor.submit(_load_input_images, server, [picture_id])
+        assert opened.result(timeout=5).status_code == 200, opened.result().text
+        for name, answer in refused.items():
+            assert answer.result(timeout=5).status_code == 404, name
+        assert locked.result(timeout=5).status_code == 409, locked.result().text
+        [(picture, image, source_format, path)] = loaded.result(timeout=5)
+    assert (picture.id, image.size, source_format) == (picture_id, (4, 3), "PNG")
+    assert os.path.samefile(path, file_path)
+
+
+@pytest.mark.parametrize("into_a_stack", [False, True], ids=["create", "add"])
+def test_a_stack_change_waits_for_the_writer_once(
+    shared_server, monkeypatch, into_a_stack
+):
+    """After its own change a stack request reads the result off the writer."""
+    client, server = shared_server
+
+    def _insert(session):
+        pictures = [Picture(file_path=f"stack_once_{i}.jpg") for i in range(3)]
+        session.add_all(pictures)
+        session.commit()
+        return [int(pic.id) for pic in pictures]
+
+    first, second, third = server.vault.db.run_task(_insert)
+    url, picture_ids = "/stacks", [first, second]
+    if into_a_stack:
+        made = client.post(url, json={"picture_ids": [first, second]})
+        assert made.status_code == 200, made.text
+        url, picture_ids = f"/stacks/{made.json()['id']}/members", [third]
+
+    changed, held = threading.Event(), threading.Event()
+    rankings = server.vault.likeness_rankings
+    real_clear = rankings.clear
+
+    def clear_then_wait_until_held():
+        # The routes clear the rankings right after their change is committed.
+        real_clear()
+        changed.set()
+        assert held.wait(timeout=20)
+
+    monkeypatch.setattr(rankings, "clear", clear_then_wait_until_held)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        answer = executor.submit(client.post, url, json={"picture_ids": picture_ids})
+        assert changed.wait(timeout=20)
+        with _held_writer(server):
+            held.set()
+            response = answer.result(timeout=5)
+    assert response.status_code == 200, response.text
+    expected = [first, second, third] if into_a_stack else [first, second]
+    assert sorted(response.json()["picture_ids"]) == expected
+
+
+def test_an_uploaded_attachment_is_saved_off_the_event_loop(shared_server, monkeypatch):
+    """The server answers other requests while an upload waits to be saved."""
+    client, server = shared_server
+    project = client.post("/projects", json={"name": "Upload Off The Loop"})
+    assert project.status_code == 200, project.text
+    on_loop = []
+
+    real_run_task = server.vault.db.run_task
+
+    def spy(func, *args, **kwargs):
+        if func.__name__ in ("project_created_at", "insert_record"):
+            on_loop.append((func.__name__, _loop_running()))
+        return real_run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", spy)
+    attached = client.post(
+        f"/projects/{project.json()['id']}/attachments",
+        files={"file": ("notes.txt", b"notes", "text/plain")},
+    )
+    assert attached.status_code == 200, attached.text
+    assert attached.json()["file_size"] == 5
+    # The read of the project before the file is saved skips the writer queue.
+    assert on_loop == [("insert_record", False)]
 
 
 def test_stream_continues_when_hidden_tag_post_filter_shrinks_batches():

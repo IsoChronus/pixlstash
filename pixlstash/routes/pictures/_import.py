@@ -29,8 +29,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
 from typing import Literal, Optional
 
-from pixlstash.database import DBPriority
-
 from pixlstash.db_models import (
     Picture,
     PictureProjectMember,
@@ -1408,7 +1406,7 @@ def register_routes(router, server):
                     return ("project_missing", None)
             return None
 
-        outcome = server.vault.db.run_task(_check, priority=DBPriority.IMMEDIATE)
+        outcome = server.vault.db.run_immediate_read_task(_check)
         if outcome is None:
             return
         kind, name = outcome
