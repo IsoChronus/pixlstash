@@ -1,0 +1,12 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4093,7 +4093,7 @@
+   thumbnailRunOwed = thumbnailRequestsLeft >= BROWSER_CONNECTIONS;
+   if (thumbnailRunOwed) return;
+   for (const { id } of characters.value) {
+-    if (thumbnailAskedAfter.get(id) !== changesNoted) {
++    if (id) {
+       fetchCharacterThumbnail(id);
+     }
+   }

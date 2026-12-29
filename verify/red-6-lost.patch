@@ -1,0 +1,11 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4121,7 +4121,6 @@
+     setCharacterThumbnail(characterId, null);
+   } finally {
+     thumbnailRequestsLeft -= 1;
+-    if (thumbnailRunOwed && !sidebarUnmounted) fetchCharacterThumbnails();
+   }
+ }
+ 

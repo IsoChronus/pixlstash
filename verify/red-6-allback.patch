@@ -1,0 +1,12 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4090,7 +4090,7 @@
+ }
+ 
+ function fetchCharacterThumbnails() {
+-  thumbnailRunOwed = thumbnailRequestsLeft >= BROWSER_CONNECTIONS;
++  thumbnailRunOwed = thumbnailRequestsLeft > 0;
+   if (thumbnailRunOwed) return;
+   for (const { id } of characters.value) {
+     if (thumbnailAskedAfter.get(id) !== changesNoted) {

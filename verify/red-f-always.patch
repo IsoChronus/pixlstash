@@ -1,0 +1,12 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+index 056732819..e1b18e2d6 100644
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4097,7 +4097,6 @@ async function fetchCharacterThumbnail(characterId) {
+     const { blob, etag } = await getCharacterThumbnail(characterId);
+     // A new URL draws the whole sidebar again, so a thumbnail that did not
+     // change keeps the one it has.
+-    if (etag && etag === characterThumbnailEtags.get(characterId)) return;
+     setCharacterThumbnail(characterId, URL.createObjectURL(blob), etag);
+   } catch (e) {
+     console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);

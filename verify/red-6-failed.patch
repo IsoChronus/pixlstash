@@ -1,0 +1,11 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4117,7 +4117,6 @@
+     setCharacterThumbnail(characterId, URL.createObjectURL(blob), etag);
+   } catch (e) {
+     console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
+-    thumbnailAskedAfter.delete(characterId);
+     setCharacterThumbnail(characterId, null);
+   } finally {
+     thumbnailRequestsLeft -= 1;

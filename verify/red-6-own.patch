@@ -1,0 +1,11 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4045,7 +4045,6 @@
+ }
+ 
+ async function fetchCharacters({ changeNoted = false } = {}) {
+-  if (!changeNoted) noteChange();
+   setLoading(true);
+   setError(null);
+   try {
