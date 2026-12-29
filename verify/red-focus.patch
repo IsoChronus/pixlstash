@@ -1,0 +1,22 @@
+diff --git a/frontend/src/components/views/ImageGrid.vue b/frontend/src/components/views/ImageGrid.vue
+index d43ea1cae..87a759b4b 100644
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -8229,15 +8229,12 @@ function selectAndRevealPicture(picture) {
+   selectedImageIds.value = [card.id];
+   lastSelectedImageId.value = card.id;
+   cursorIdx.value = idx;
+-  void nextTick(async () => {
++  void nextTick(() => {
+     scrollCursorIntoView(idx, { center: true });
+     // Move the render window and its thumbnail fetch now, rather than after
+     // the scroll handler's debounce shows a screenful of blank tiles.
+     recalculateVisibleRange();
+-    // The scroll is made again in the next tick when it had to measure the rows
+-    // first. After the window moves, so the tile is rendered by the time it is
+-    // asked.
+-    await nextTick();
++    // After the window moves, so the tile is rendered by the time it is asked.
+     void focusGridIfDropped(idx);
+   });
+   return true;

@@ -1,0 +1,30 @@
+diff --git a/frontend/src/composables/useGridKeyboardNav.js b/frontend/src/composables/useGridKeyboardNav.js
+index b9e249df5..792e01a54 100644
+--- a/frontend/src/composables/useGridKeyboardNav.js
++++ b/frontend/src/composables/useGridKeyboardNav.js
+@@ -1,4 +1,4 @@
+-import { computed, nextTick } from "vue";
++import { computed } from "vue";
+ import { getPictureId } from "../utils/media.js";
+ import { isReadOnly } from "../utils/apiClient";
+ import {
+@@ -71,7 +71,6 @@ export function useGridKeyboardNav(
+     clearSearchQuery,
+     clearFilters = () => {},
+     scrollCursorIntoView,
+-    measureRowsBeforeJump = () => false,
+     focusCursor = () => {},
+     openLightbox,
+     deleteSelected,
+@@ -268,11 +267,6 @@ export function useGridKeyboardNav(
+     ) {
+       return;
+     }
+-    // The bottom of the list is known once its rows are measured and drawn.
+-    if (key === "End" && measureRowsBeforeJump()) {
+-      nextTick(() => onGlobalKeyPress(key, event));
+-      return;
+-    }
+     if (scrollWrapper.value) {
+       let newScrollTop = scrollWrapper.value.scrollTop;
+       const total = allGridImages.value.length;

@@ -1,0 +1,144 @@
+diff --git a/frontend/src/components/views/ImageGrid.vue b/frontend/src/components/views/ImageGrid.vue
+index d43ea1cae..fef43bffa 100644
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -6687,7 +6687,6 @@ const {
+   topSpacerHeight,
+   bottomSpacerHeight,
+   updateRowHeightFromGrid,
+-  measureRowsBeforeJump,
+   recalculateVisibleRange,
+   releaseSquareAnchor,
+   onGridScroll,
+@@ -7809,7 +7808,6 @@ const gridKeyboard = useGridKeyboardNav(
+     clearSearchQuery,
+     clearFilters,
+     scrollCursorIntoView,
+-    measureRowsBeforeJump,
+     focusCursor: focusGridCursor,
+     openLightbox,
+     deleteSelected,
+@@ -8229,15 +8227,12 @@ function selectAndRevealPicture(picture) {
+   selectedImageIds.value = [card.id];
+   lastSelectedImageId.value = card.id;
+   cursorIdx.value = idx;
+-  void nextTick(async () => {
++  void nextTick(() => {
+     scrollCursorIntoView(idx, { center: true });
+     // Move the render window and its thumbnail fetch now, rather than after
+     // the scroll handler's debounce shows a screenful of blank tiles.
+     recalculateVisibleRange();
+-    // The scroll is made again in the next tick when it had to measure the rows
+-    // first. After the window moves, so the tile is rendered by the time it is
+-    // asked.
+-    await nextTick();
++    // After the window moves, so the tile is rendered by the time it is asked.
+     void focusGridIfDropped(idx);
+   });
+   return true;
+@@ -8394,8 +8389,6 @@ async function swapInNewSort(apply) {
+   }
+   const before = sortMotion.cardsOnScreen();
+   const oldCards = gridCardById.value;
+-  // While the old cards are still in their places.
+-  measureRowsBeforeJump();
+   apply();
+   const idx = keepShownSelectionAfterSort();
+   const id = idx < 0 ? null : String(allGridImages.value[idx].id);
+diff --git a/frontend/src/composables/useGridKeyboardNav.js b/frontend/src/composables/useGridKeyboardNav.js
+index b9e249df5..792e01a54 100644
+--- a/frontend/src/composables/useGridKeyboardNav.js
++++ b/frontend/src/composables/useGridKeyboardNav.js
+@@ -1,4 +1,4 @@
+-import { computed, nextTick } from "vue";
++import { computed } from "vue";
+ import { getPictureId } from "../utils/media.js";
+ import { isReadOnly } from "../utils/apiClient";
+ import {
+@@ -71,7 +71,6 @@ export function useGridKeyboardNav(
+     clearSearchQuery,
+     clearFilters = () => {},
+     scrollCursorIntoView,
+-    measureRowsBeforeJump = () => false,
+     focusCursor = () => {},
+     openLightbox,
+     deleteSelected,
+@@ -268,11 +267,6 @@ export function useGridKeyboardNav(
+     ) {
+       return;
+     }
+-    // The bottom of the list is known once its rows are measured and drawn.
+-    if (key === "End" && measureRowsBeforeJump()) {
+-      nextTick(() => onGlobalKeyPress(key, event));
+-      return;
+-    }
+     if (scrollWrapper.value) {
+       let newScrollTop = scrollWrapper.value.scrollTop;
+       const total = allGridImages.value.length;
+diff --git a/frontend/src/composables/useVirtualScroll.js b/frontend/src/composables/useVirtualScroll.js
+index 77c912797..bebd4b196 100644
+--- a/frontend/src/composables/useVirtualScroll.js
++++ b/frontend/src/composables/useVirtualScroll.js
+@@ -187,32 +187,15 @@ export function useVirtualScroll(
+     return pitch > 0 ? pitch : 0;
+   }
+ 
+-  // True while rowHeight is a guess, because no rows were there to measure.
+-  let rowHeightGuessed = true;
+-
+   // Replaces rowHeight with the measured pitch. Returns true when it changed.
+   function syncRowHeightFromDom() {
+     if (isJustifiedMode.value) return false;
+     const pitch = measureSquareRowPitch();
+-    if (!(pitch > 0)) return false;
+-    rowHeightGuessed = false;
+-    if (pitch === rowHeight.value) return false;
++    if (!(pitch > 0) || pitch === rowHeight.value) return false;
+     rowHeight.value = pitch;
+     return true;
+   }
+ 
+-  // For a jump, before it works out where a row is. A guess that is one pixel
+-  // off per row puts row 6,000 a whole 6,000px away, and the jump replaces every
+-  // card, so the browser's scroll anchoring cannot put it right afterwards. The
+-  // cards of the first fetch arrive without a resize, so a jump can come before
+-  // anything else has measured them.
+-  //
+-  // Returns true when rowHeight changed. The spacers follow in the next render:
+-  // until then the list can be too short for the jump.
+-  function measureRowsBeforeJump() {
+-    return rowHeightGuessed && syncRowHeightFromDom();
+-  }
+-
+   // ── Square-mode anchor across a geometry change (#3688) ───────────────────
+   // A new column count or row height means scrollTop no longer describes the
+   // pictures on screen until the grid re-renders and the browser's scroll
+@@ -270,7 +253,6 @@ export function useVirtualScroll(
+     // watchers call this before the grid re-renders, and the cards still have
+     // their old size.
+     nextTick(() => {
+-      rowHeightGuessed = true;
+       if (syncRowHeightFromDom()) recalculateVisibleRange();
+     });
+   }
+@@ -526,12 +508,6 @@ export function useVirtualScroll(
+       itemTop = layout.rowOffsets[row];
+       itemBottom = itemTop + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
+     } else {
+-      if (measureRowsBeforeJump()) {
+-        nextTick(() => {
+-          scrollCursorIntoView(idx, { center });
+-          recalculateVisibleRange();
+-        });
+-      }
+       const cols = Math.max(1, gridStore.columns || 1);
+       const row = Math.floor(idx / cols);
+       itemTop = row * rowHeight.value;
+@@ -567,7 +543,6 @@ export function useVirtualScroll(
+     bottomSpacerHeight,
+     getGridColumnWidth,
+     updateRowHeightFromGrid,
+-    measureRowsBeforeJump,
+     recalculateVisibleRange,
+     releaseSquareAnchor,
+     onGridScroll,
