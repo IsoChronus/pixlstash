@@ -21,7 +21,7 @@ from fastapi import (
 )
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
-from sqlalchemy import exists, func
+from sqlalchemy import case, exists, false, func
 from sqlmodel import Session, delete, select, update
 
 from pixlstash.authz.membership import (
@@ -209,6 +209,30 @@ def _may_learn_a_project_scoped_count(visible_projects: set[int] | None) -> bool
     return visible_projects is None or bool(visible_projects)
 
 
+#: The layout of :data:`_FACE_PICTURE_RANK`: the picture id in the low bits, the
+#: score above it, then one bit that a still has and one for a pinned picture.
+_RANK_PICTURE_ID_BITS = 40
+_RANK_STILL = 1 << 56
+_RANK_PINNED = 1 << 57
+
+#: SQL number that ranks a picture as the source of a person's face. The highest
+#: wins: a still before a video, then a scored picture before one without a
+#: score, then the higher score, then the newer picture. It is one number so that
+#: ``max()`` finds the best picture of many people in a single grouped query, and
+#: its low :data:`_RANK_PICTURE_ID_BITS` bits are the id of that picture.
+_FACE_PICTURE_RANK = (
+    Picture.id
+    + func.coalesce(Picture.score + 1, 0) * (1 << _RANK_PICTURE_ID_BITS)
+    + case((Picture.is_video, 0), else_=_RANK_STILL)
+)
+
+#: The same for a query that also reads the person: the pinned picture, if there
+#: is one, comes before every other.
+_FACE_PICTURE_RANK_WITH_PIN = _FACE_PICTURE_RANK + case(
+    (Picture.id == Character.thumbnail_picture_id, _RANK_PINNED), else_=0
+)
+
+
 def characters_with_reference_faces_query():
     """Select every character id that has at least one embedded face.
 
@@ -392,6 +416,17 @@ class CharacterListItemResponse(BaseModel):
             "The picture ``GET /characters/{id}/thumbnail`` crops this person's "
             "face from, when the user pinned one; ``null`` means the thumbnail "
             "follows the automatic choice."
+        ),
+    )
+    face_picture_id: Optional[int] = PydanticField(
+        default=None,
+        description=(
+            "The picture ``GET /characters/{id}/thumbnail`` picks for this "
+            "person: the pinned one while it still shows them, else the "
+            "automatic choice. ``null`` when they have no picture. While this "
+            "and ``thumbnail_picture_id`` stay the same, so does the thumbnail, "
+            "so a client need not ask for it again. Populated only when the "
+            "request passes ``include_counts=true``."
         ),
     )
     has_reference_faces: bool = False
@@ -581,60 +616,8 @@ def create_router(server) -> APIRouter:
             )
         )
 
-    def _character_picture_counts(
-        session: Session,
-        char_ids: list[int],
-        extra_conditions=None,
-        join_character: bool = False,
-    ) -> dict[int, int]:
-        """Count each character's visible pictures in ONE grouped query.
-
-        The per-row shape is exactly the assigned-character branch of
-        ``GET /characters/{id}/summary``: ``count(distinct Face.picture_id)``
-        over ``Face`` joined to a non-deleted ``Picture``. The only difference
-        is that the character id is an ``IN`` list plus a ``GROUP BY`` instead
-        of an equality, so N characters cost one query rather than N.
-
-        One deliberate exception to that parity: the hidden-tag filter. The
-        per-id endpoint applies it when the caller passes ``apply_tag_filter``,
-        and this path has no equivalent parameter, so the numbers here always
-        match that endpoint called WITHOUT one. That is what the only caller
-        needs (the sidebar has never passed it), but it does mean these counts
-        and a tag-filtered summary can legitimately disagree.
-
-        Args:
-            session: Open read session.
-            char_ids: The character ids to count for. Always the ids the list
-                endpoint's own scope filtering already returned, never a
-                widened set.
-            extra_conditions: Extra WHERE clauses, e.g. a project-membership
-                predicate.
-            join_character: Join ``Character`` so a condition may correlate on
-                ``Character.project_id``.
-
-        Returns:
-            ``{character_id: count}``. A character with no matching picture is
-            absent, so callers default it to 0.
-        """
-        if not char_ids:
-            return {}
-        query = (
-            select(Face.character_id, func.count(func.distinct(Face.picture_id)))
-            .select_from(Face)
-            .join(Picture, Face.picture_id == Picture.id)
-        )
-        if join_character:
-            query = query.join(Character, Character.id == Face.character_id)
-        query = query.where(
-            Face.character_id.in_(char_ids),
-            Picture.deleted.is_(False),
-            *(extra_conditions or []),
-        ).group_by(Face.character_id)
-        return {
-            int(char_id): int(count)
-            for char_id, count in session.exec(query).all()
-            if char_id is not None
-        }
+    in_primary_project = _project_membership_exists(Character.project_id)
+    in_no_project = _project_unassigned_membership()
 
     def _inline_character_counts(
         session: Session,
@@ -642,14 +625,25 @@ def create_router(server) -> APIRouter:
         narrowed_by_char: dict[int, list[int]],
         visible_projects: set[int] | None,
         scope_clause=None,
-    ) -> tuple[dict[int, int], dict[int, int] | None]:
-        """Global and primary-project picture counts for every listed character.
+    ) -> dict[int, tuple[int, int | None, int | None]]:
+        """Picture counts and the face picture of every listed character.
 
         Serves the sidebar's counts from the list response so it no longer
         fires one ``GET /characters/{id}/summary`` per character on every
         refresh (issue #651). The sidebar asks each character for the scope of
         its OWN primary project, so both numbers are independent of the
         selected project and one cached list response serves both view modes.
+        The face picture does the same for ``GET /characters/{id}/thumbnail``:
+        the sidebar asks for a face again only when it can have changed.
+
+        The global count is the assigned-character branch of that summary: the
+        distinct non-deleted pictures with a face of the character. One
+        deliberate exception to that parity: the hidden-tag filter. The per-id
+        endpoint applies it when the caller passes ``apply_tag_filter``, and
+        this path has no equivalent parameter, so the numbers here always match
+        that endpoint called WITHOUT one. That is what the only caller needs
+        (the sidebar has never passed it), but it does mean these counts and a
+        tag-filtered summary can legitimately disagree.
 
         ``project_image_count`` is computed against the project this response
         actually reports in ``project_id`` - the *narrowed* primary project,
@@ -666,12 +660,8 @@ def create_router(server) -> APIRouter:
         predicate answers a question about projects the caller cannot see
         (issue #718).
 
-        Cost is a constant 1-3 queries regardless of how many characters are
-        listed: one global, plus at most one per distinct *narrowed* primary
-        project. The owner case correlates on ``Character.project_id`` inside
-        SQL, so its many distinct primary projects still cost a single query;
-        a scoped token's narrowed ids are a subset of
-        :func:`visible_project_ids`, which holds at most one project.
+        Cost is one query regardless of how many characters are listed. The
+        parts of it that never change are built once, not on every refresh.
 
         Args:
             session: Open read session.
@@ -680,70 +670,80 @@ def create_router(server) -> APIRouter:
             visible_projects: The result of :func:`visible_project_ids` for this
                 request.
             scope_clause: The request's :func:`_token_scope_clause`, which
-                narrows the global count to the pictures a share link can read.
+                narrows the numbers and the face picture to the pictures a share
+                link can read.
 
         Returns:
-            ``(global_counts, project_counts)``. ``global_counts`` is always
-            ``{character_id: count}``. ``project_counts`` is the same shape, or
-            ``None`` when the caller may learn no project-scoped number at all,
-            which the serialiser renders as ``project_image_count: null``.
+            ``{character_id: (image_count, project_image_count,
+            face_picture_id)}`` for every listed character. The face picture is
+            ``None`` when it has no matching picture. ``project_image_count`` is
+            ``None``, which is NOT the same answer as 0, when the caller may
+            learn no project-scoped number at all.
         """
         char_ids = [int(c.id) for c in characters if c.id is not None]
         if not char_ids:
-            return {}, {}
+            return {}
 
-        global_counts = _character_picture_counts(
-            session, char_ids, [scope_clause] if scope_clause is not None else None
-        )
-        if not _may_learn_a_project_scoped_count(visible_projects):
-            # No project visibility: skip the bucketing entirely, so there is no
-            # project-derived aggregate to serialise and one fewer query to run.
-            return global_counts, None
+        in_own_project = false()
+        counts_projects = _may_learn_a_project_scoped_count(visible_projects)
+        if counts_projects:
+            # Bucket by the project each row reports.
+            correlated_ids: list[int] = []  # narrowed primary == Character.project_id
+            unassigned_ids: list[int] = []  # no visible project at all
+            by_project_ids: dict[int, list[int]] = {}  # narrowed primary != the column
+            for character in characters:
+                if character.id is None:
+                    continue
+                char_id = int(character.id)
+                narrowed = narrowed_by_char.get(char_id) or []
+                effective_project_id = narrowed[0] if narrowed else None
+                if effective_project_id is None:
+                    unassigned_ids.append(char_id)
+                elif effective_project_id == character.project_id:
+                    correlated_ids.append(char_id)
+                else:
+                    by_project_ids.setdefault(int(effective_project_id), []).append(
+                        char_id
+                    )
+            buckets = [
+                (correlated_ids, in_primary_project),
+                (unassigned_ids, in_no_project),
+                *(
+                    (ids, _project_membership_exists(project_id_value))
+                    for project_id_value, ids in by_project_ids.items()
+                ),
+            ]
+            *others, (_, in_own_project) = [bucket for bucket in buckets if bucket[0]]
+            if others:
+                in_own_project = case(
+                    *((Face.character_id.in_(ids), test) for ids, test in others),
+                    else_=in_own_project,
+                )
 
-        # Bucket by the project each row reports, so every bucket is one query.
-        correlated_ids: list[int] = []  # narrowed primary == Character.project_id
-        unassigned_ids: list[int] = []  # no visible project at all
-        by_project_ids: dict[int, list[int]] = {}  # narrowed primary != the column
-        for character in characters:
-            if character.id is None:
-                continue
-            char_id = int(character.id)
-            narrowed = narrowed_by_char.get(char_id) or []
-            effective_project_id = narrowed[0] if narrowed else None
-            if effective_project_id is None:
-                unassigned_ids.append(char_id)
-            elif effective_project_id == character.project_id:
-                correlated_ids.append(char_id)
-            else:
-                by_project_ids.setdefault(int(effective_project_id), []).append(char_id)
-
-        project_counts: dict[int, int] = {}
-        if correlated_ids:
-            project_counts.update(
-                _character_picture_counts(
-                    session,
-                    correlated_ids,
-                    [_project_membership_exists(Character.project_id)],
-                    join_character=True,
-                )
+        conditions = [Face.character_id.in_(char_ids), Picture.deleted.is_(False)]
+        if scope_clause is not None:
+            conditions.append(scope_clause)
+        rows = session.exec(
+            select(
+                Face.character_id,
+                func.count(func.distinct(Face.picture_id)),
+                func.count(func.distinct(case((in_own_project, Face.picture_id)))),
+                func.max(_FACE_PICTURE_RANK_WITH_PIN),
             )
-        if unassigned_ids:
-            project_counts.update(
-                _character_picture_counts(
-                    session,
-                    unassigned_ids,
-                    [_project_unassigned_membership()],
-                )
+            .select_from(Face)
+            .join(Picture, Face.picture_id == Picture.id)
+            .join(Character, Face.character_id == Character.id)
+            .where(*conditions)
+            .group_by(Face.character_id)
+        ).all()
+        counts = dict.fromkeys(char_ids, (0, 0 if counts_projects else None, None))
+        for char_id, count, project_count, face_rank in rows:
+            counts[int(char_id)] = (
+                int(count),
+                int(project_count) if counts_projects else None,
+                int(face_rank) & ((1 << _RANK_PICTURE_ID_BITS) - 1),
             )
-        for project_id_value, ids in by_project_ids.items():
-            project_counts.update(
-                _character_picture_counts(
-                    session,
-                    ids,
-                    [_project_membership_exists(project_id_value)],
-                )
-            )
-        return global_counts, project_counts
+        return counts
 
     def _require_scope_allows_character(request: Request, character_id: int):
         """Raise 403 if the token scope does not cover the requested character.
@@ -1534,12 +1534,7 @@ def create_router(server) -> APIRouter:
                 cache_dir, f"{cache_name}{THUMBNAIL_EXTENSION}"
             )
             meta_path = resolve_path_within(cache_dir, f"{cache_name}.json")
-            best_first = (
-                Picture.is_video,  # prefer stills over videos
-                Picture.score.is_(None),
-                Picture.score.desc(),
-                Picture.id.desc(),
-            )
+            best_first = _FACE_PICTURE_RANK.desc()
 
             def fetch_best_picture_id(session: Session, character_id: int):
                 candidates = (
@@ -1566,9 +1561,7 @@ def create_router(server) -> APIRouter:
                     ).first()
                 pinned = row is not None
                 if row is None:
-                    row = session.exec(
-                        candidates.order_by(*best_first).limit(1)
-                    ).first()
+                    row = session.exec(candidates.order_by(best_first).limit(1)).first()
                 if not row:
                     return None
                 pic_id, score = row
@@ -1597,6 +1590,19 @@ def create_router(server) -> APIRouter:
                 raise HTTPException(
                     status_code=404, detail="No face thumbnail found for character"
                 )
+
+            def thumbnail_response() -> Response:
+                """The cached crop, naming the picture it answers for.
+
+                The people list names one too (``face_picture_id``). A client that
+                sees the two differ knows that this crop is of another moment.
+                """
+                response = conditional_file_response(
+                    request, cache_path, media_type="image/webp"
+                )
+                response.headers["X-Face-Picture-Id"] = str(best_picture["picture_id"])
+                return response
+
             if os.path.exists(cache_path) and os.path.exists(meta_path):
                 try:
                     with open(meta_path, "r", encoding="utf-8") as handle:
@@ -1613,9 +1619,7 @@ def create_router(server) -> APIRouter:
                             or meta.get("cropped_picture_id") in scope_allowed
                         )
                     ):
-                        return conditional_file_response(
-                            request, cache_path, media_type="image/webp"
-                        )
+                        return thumbnail_response()
                 except Exception as exc:
                     logger.debug("Failed to read character thumbnail cache: %s", exc)
             char = server.vault.db.run_immediate_read_task(
@@ -1693,7 +1697,7 @@ def create_router(server) -> APIRouter:
                 if scope_clause is not None:
                     query = query.where(scope_clause)
                 return session.exec(
-                    query.order_by(*best_first, Face.id).limit(1)
+                    query.order_by(best_first, Face.id).limit(1)
                 ).first()
 
             if not best_pic or not best_face:
@@ -1785,9 +1789,7 @@ def create_router(server) -> APIRouter:
                     logger.debug(
                         "Failed to write character thumbnail metadata: %s", exc
                     )
-                return conditional_file_response(
-                    request, cache_path, media_type="image/webp"
-                )
+                return thumbnail_response()
             except Exception as exc:
                 logger.warning(
                     "Failed to cache character %s thumbnail at %s, serving "
@@ -1865,7 +1867,9 @@ def create_router(server) -> APIRouter:
         "or ``UNASSIGNED`` for characters with no project.\n\n"
         "Pass ``include_counts=true`` to get each character's picture counts "
         "(``image_count`` and ``project_image_count``) inline, so a sidebar does "
-        "not need one ``GET /characters/{id}/summary`` request per character.",
+        "not need one ``GET /characters/{id}/summary`` request per character. It "
+        "also fills ``face_picture_id``, which says when a person's thumbnail "
+        "can have changed.",
         response_model=list[CharacterListItemResponse],
     )
     def get_characters(
@@ -1888,10 +1892,11 @@ def create_router(server) -> APIRouter:
             default=False,
             description=(
                 "When true, every row carries ``image_count`` (whole-vault, or "
-                "the pictures a share link can read) and "
-                "``project_image_count`` (this row's own project). Both cost a "
-                "constant number of extra queries for the whole listing. "
-                "Defaults to false, so existing callers pay nothing."
+                "the pictures a share link can read), "
+                "``project_image_count`` (this row's own project) and "
+                "``face_picture_id``. All three cost one extra query for the "
+                "whole listing. Defaults to false, so existing callers pay "
+                "nothing."
             ),
         ),
     ):
@@ -1970,15 +1975,14 @@ def create_router(server) -> APIRouter:
                     if c.id is not None
                 }
 
-                # Sidebar counts, inline and for the WHOLE listing in a constant
-                # number of queries (issue #651). Computed only for the rows the
-                # scope filtering above already returned, so a scoped token
-                # learns nothing it could not read from the per-id summary
-                # endpoint it is already granted.
-                global_counts: dict[int, int] = {}
-                project_counts: dict[int, int] | None = {}
+                # Sidebar counts, inline and for the WHOLE listing in one query
+                # (issue #651). Computed only for the rows the scope filtering
+                # above already returned, so a scoped token learns nothing it
+                # could not read from the per-id summary and thumbnail
+                # endpoints it is already granted.
+                counts: dict[int, tuple[int, int | None, int | None]] = {}
                 if include_counts:
-                    global_counts, project_counts = _inline_character_counts(
+                    counts = _inline_character_counts(
                         session,
                         characters,
                         narrowed_by_char,
@@ -1993,16 +1997,11 @@ def create_router(server) -> APIRouter:
                         "has_reference_faces": c.id in chars_with_faces,
                     }
                     if include_counts:
-                        char_id = int(c.id)
-                        payload["image_count"] = global_counts.get(char_id, 0)
-                        # ``None`` means "you may learn no project-scoped number",
-                        # which is NOT the same answer as 0 and must not collapse
-                        # into one via ``.get(char_id, 0)``.
-                        payload["project_image_count"] = (
-                            None
-                            if project_counts is None
-                            else project_counts.get(char_id, 0)
-                        )
+                        (
+                            payload["image_count"],
+                            payload["project_image_count"],
+                            payload["face_picture_id"],
+                        ) = counts[int(c.id)]
                     rows.append(
                         narrow_project_fields(
                             payload,
