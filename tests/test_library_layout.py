@@ -2830,8 +2830,10 @@ def test_one_undo_puts_every_migrated_file_back(library):
     assert os.path.isfile(os.path.join(root, "sub", "0002.png"))
 
 
-def _undo_a_viewed_migration(library, ids, beside=()):
+def _undo_a_viewed_migration(library, ids, beside=(), viewed=True):
     """Move the pictures *ids* onto the layout, cache a turned copy, and undo.
+
+    No copy is cached if they are not *viewed*.
 
     *ids* are picture ids by the path each one has now. *beside* are paths where
     another file turns up after the move. Returns where the move put each
@@ -2849,7 +2851,7 @@ def _undo_a_viewed_migration(library, ids, beside=()):
     )
     session.commit()
     moved = {path: session.get(Picture, pid).file_path for path, pid in ids.items()}
-    for path in moved.values():
+    for path in moved.values() if viewed else ():
         cached = ImageUtils.render_cache_path(root, path, ORIENTED_CACHE_SUFFIX)
         with open(cached, "wb") as handle:
             handle.write(b"a render")
@@ -2923,7 +2925,7 @@ def test_an_undo_moves_a_picture_back_to_a_name_that_is_now_a_render(
 ):
     """The move put ``000.png`` into the folder that a picture named like its
     render left, and the render was cached there before the undo of both. The
-    undo then asks about that one picture, however many it has moved."""
+    undo looks at each picture once, and asks nothing if none was viewed."""
     session, root = library["session"], library["root"]
     _settled(library)
     aled = Character(name="Aled")
@@ -2937,8 +2939,8 @@ def test_an_undo_moves_a_picture_back_to_a_name_that_is_now_a_render(
         return lookup(session, image_root, old_paths, landing)
 
     monkeypatch.setattr(engine, "pictures_at_renders", note)
-    early = {}
-    for count in (5, 20):
+    looks, scans = {}, {}
+    for count, viewed in ((5, True), (20, True), (6, False)):
         paths = [f"flat/{count}-{number:03}.png" for number in range(count - 1)]
         named = f"2024 Shoots/Mira/{count}-000{ORIENTED_CACHE_SUFFIX}.png"
         ids = {path: _plant(library, path) for path in (*paths, named)}
@@ -2948,16 +2950,18 @@ def test_an_undo_moves_a_picture_back_to_a_name_that_is_now_a_render(
         session.commit()
         asked.clear()
 
-        moved, _scans = _undo_a_viewed_migration(library, ids)
+        moved, scans[count] = _undo_a_viewed_migration(library, ids, viewed=viewed)
 
-        # The move asks first and the end of the undo last, both about them all.
-        early[count] = asked[1:-1]
+        # The first look is that of the move. The pictures of the rounds before
+        # are moved and put back once more.
+        looks[count] = asked[1:]
         assert moved[paths[0]] == f"2024 Shoots/Mira/{count}-000.png"
         for path, picture_id in ids.items():
             assert session.get(Picture, picture_id).file_path == path
             with open(os.path.join(root, path), "rb") as handle:
                 assert handle.read() == path.encode()
-    assert early == {5: [1], 20: [1]}
+    assert looks == {5: [4, 1], 20: [4, 20, 1], 6: [4, 20, 6, 1]}
+    assert scans == {5: 2, 20: 2, 6: 0}
 
 
 def test_an_undo_holds_one_root_for_the_pictures_of_a_folder(library, tmp_path):
@@ -3003,6 +3007,55 @@ def test_the_new_names_are_only_read_beside_a_render(library):
         assert len(read) == 2 * len(expected)
         with open(os.path.join(root, render), "wb") as handle:
             handle.write(b"a picture that landed here")
+
+
+def test_one_lookup_beside_many_renders_finds_every_kind_of_picture(library):
+    """By name, by content, and by size while a row has no content hash. A row
+    is only held against the names if it ends like one, since SQLite sets up a
+    table of its own for that list."""
+    session, root = library["session"], library["root"]
+    kinds = ("name", "content", "unsized", "unhashed", "render", "resized")
+    renders = {kind: f"flat/50%_{kind}{ORIENTED_CACHE_SUFFIX}.png" for kind in kinds}
+    renders["name"] = f"flat/50%_name{WATERMARK_CACHE_SUFFIX}.png"
+    keys, sizes = {}, {}
+    os.makedirs(os.path.join(root, "flat"))
+    for length, kind in enumerate(kinds, start=100):
+        path = os.path.join(root, renders[kind])
+        with open(path, "wb") as handle:
+            handle.write(kind.encode().ljust(length))
+        keys[kind] = ImageUtils.calculate_hash_from_file_path(path)
+        sizes[kind] = length
+    session.add_all(
+        [
+            Picture(file_path=renders["name"].upper(), pixel_sha="a", size_bytes=1),
+            Picture(
+                file_path="flat/b.png",
+                pixel_sha=keys["content"],
+                size_bytes=sizes["content"],
+            ),
+            Picture(file_path="flat/c.png", pixel_sha=keys["unsized"]),
+            Picture(file_path="flat/d.png", size_bytes=sizes["unhashed"]),
+            Picture(file_path="flat/e.png", pixel_sha=keys["resized"], size_bytes=1),
+            Picture(file_path="flat/f.png", pixel_sha="f", size_bytes=sizes["render"]),
+        ]
+    )
+    session.commit()
+    compared = []
+    connection = session.connection().connection.driver_connection
+    connection.create_function(
+        "lower", 1, lambda name: compared.append(name) or (name and name.lower())
+    )
+    try:
+        found = engine.pictures_at_renders(
+            session, root, [f"flat/50%_{kind}.png" for kind in kinds]
+        )
+    finally:
+        connection.create_function("lower", 1, None)
+
+    assert found == {
+        renders[kind] for kind in ("name", "content", "unsized", "unhashed")
+    }
+    assert compared == [renders["name"].upper()]
 
 
 def test_a_plan_checks_a_destination_folder_once(library, monkeypatch):
@@ -3298,9 +3351,11 @@ def test_the_preview_draws_the_tree_the_layout_would_make(library):
     session, root = library["session"], library["root"]
     _drawable_library(library)
 
-    tree = migration.preview_in_session(session, root)["tree"]
+    preview = migration.preview_in_session(session, root)
 
-    assert tree == [
+    # Two of the four pictures share a folder.
+    assert (preview["picture_count"], preview["folder_count"]) == (4, 3)
+    assert preview["tree"] == [
         {
             # The library root itself. Three pictures sit here and two leave;
             # without this row that was invisible (#1161).

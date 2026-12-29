@@ -28,6 +28,7 @@ something we cannot see.
 
 from __future__ import annotations
 
+import json
 import os
 import string
 from collections.abc import Callable, Sequence
@@ -36,7 +37,7 @@ from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, union_all
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -935,19 +936,38 @@ def pictures_at_renders(
     unsized: set[str] = set()
     unhashed: set[int] = set()
     for chunk in chunked(candidates, SQLITE_ID_CHUNK // 3):
+        stored_names = [stored.translate(_ASCII_LOWER) for stored, _, _ in chunk]
+        # SQLite builds a table of about 100 kB for a list of more than two, once
+        # a row gets as far as that list. So a row first has to end like one of
+        # the names, which few do, and the contents go in as rows of their own.
+        ends = {name[name.rindex("_") :] for name in stored_names}
+        keys = func.json_each(
+            json.dumps(sorted({key for _, key, _ in chunk}))
+        ).table_valued("value")
+        found = select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes)
         rows = session.exec(
-            select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes).where(
-                or_(
-                    func.lower(Picture.file_path).in_(
-                        [stored.translate(_ASCII_LOWER) for stored, _, _ in chunk]
-                    ),
-                    Picture.pixel_sha.in_(sorted({key for _, key, _ in chunk})),
-                    # A row not hashed yet could hold any file of its size.
-                    and_(
-                        Picture.pixel_sha.is_(None),
-                        Picture.size_bytes.in_(sorted({size for _, _, size in chunk})),
-                    ),
-                )
+            union_all(
+                found.where(
+                    or_(
+                        and_(
+                            or_(
+                                *(
+                                    Picture.file_path.endswith(end, autoescape=True)
+                                    for end in sorted(ends)
+                                )
+                            ),
+                            func.lower(Picture.file_path).in_(stored_names),
+                        ),
+                        # A row not hashed yet could hold any file of its size.
+                        and_(
+                            Picture.pixel_sha.is_(None),
+                            Picture.size_bytes.in_(
+                                sorted({size for _, _, size in chunk})
+                            ),
+                        ),
+                    )
+                ),
+                found.where(Picture.pixel_sha == keys.c.value),
             )
         ).all()
         for file_path, row_key, row_size in rows:
@@ -990,21 +1010,14 @@ def drop_left_renders(
             )
 
 
-def _moves_rendered_at(moves: Iterable[PlannedMove], path: str) -> list[PlannedMove]:
-    """The *moves* away from a picture whose cached render may be at *path*.
+def _names_a_render(path: str) -> bool:
+    """Whether a picture's cached render may have the name *path*.
 
     Compared caselessly: on Windows and macOS that render holds the name under
     any spelling of it.
     """
-    stem, ext = os.path.splitext(path.casefold())
-    pictures = [
-        stem.removesuffix(suffix) + ext
-        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX)
-        if stem.endswith(suffix)
-    ]
-    if not pictures or not os.path.exists(path):
-        return []
-    return [move for move in moves if move.source_path.casefold() in pictures]
+    stem, _ = os.path.splitext(path.casefold())
+    return stem.endswith((WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX))
 
 
 def describe_drift(
@@ -1919,6 +1932,7 @@ def restore_location(
     *,
     image_root: Optional[str],
     applied: Optional[list] = None,
+    undropped: Optional[list] = None,
 ) -> bool:
     """Put a picture's file back at *stored_path*. The undo half of a move.
 
@@ -1941,10 +1955,12 @@ def restore_location(
             can put it back with :func:`rollback_applied_moves` when anything
             later in its transaction raises. An undo renames the file before the
             transaction commits, and a row left naming a path with no file at it
-            is what ``MissingFilePurgeTask`` deletes a picture over. The renders
-            cached beside the paths these moves left stay on disk until the
-            caller hands the whole list to :func:`drop_left_renders`. Only a
-            render that holds the name *picture_id* goes back to is dropped here.
+            is what ``MissingFilePurgeTask`` deletes a picture over.
+        undropped: Appended to with the same move, for as long as the renders
+            cached beside the path it left are on disk. They go here, and the
+            list is emptied, before a picture goes back to a name that one of
+            them may hold. The caller hands what is left at the end to
+            :func:`drop_left_renders`.
 
     Returns:
         Whether the file was actually moved.
@@ -2032,15 +2048,18 @@ def restore_location(
         old_stored_path=picture.file_path,
         sidecars=_sidecar_plan(picture, source, destination, root),
     )
-    rendered = _moves_rendered_at(applied or (), destination)
-    if rendered:
-        # The name is not free until that render goes.
-        drop_left_renders(session, image_root, rendered)
+    if undropped and _names_a_render(destination):
+        # The name is not free until that render goes. All of them go, so each
+        # move is looked up once, and before a picture stands where they were.
+        drop_left_renders(session, image_root, undropped)
+        undropped.clear()
     carried = _move_one_file(move)
     if carried is None:
         return False
     if applied is not None:
         applied.append(move)
+    if undropped is not None:
+        undropped.append(move)
     picture.file_path = move.stored_path
     if not _carry_thumbnail(
         image_root, move.old_stored_path or source, move.stored_path

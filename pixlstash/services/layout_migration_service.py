@@ -283,15 +283,13 @@ def preview_in_session(
             "tree": [],
         }
 
-    folders: set = set()
     samples: list = []
     collisions: list = []
     picture_count = 0
     collision_count = 0
     reasons: dict = {}
-    # Aggregated off the plan the loop below already builds. The set of
-    # destination folders was being counted and thrown away; these two keep the
-    # same walk's answer per folder instead.
+    # Aggregated off the plan the loop below already builds. ``arriving`` has one
+    # key per destination folder, so it is also where those are counted.
     arriving: Counter = Counter()
     leaving: Counter = Counter()
     cursor = 0
@@ -305,7 +303,6 @@ def preview_in_session(
         )
         for move in plan:
             picture_count += 1
-            folders.add(os.path.dirname(move.destination_path))
             arriving[_stored_folder(move.stored_path)] += 1
             leaving[
                 _stored_folder(
@@ -332,7 +329,7 @@ def preview_in_session(
     return {
         "layout": format_layout(root.layout),
         "picture_count": picture_count,
-        "folder_count": len(folders),
+        "folder_count": len(arriving),
         "samples": samples,
         "collision_count": collision_count,
         "collisions": collisions,
