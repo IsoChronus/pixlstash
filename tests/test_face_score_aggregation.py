@@ -20,12 +20,16 @@ a real 45k-face library that is small (mean best score 0.116 at one face vs
 from __future__ import annotations
 
 import tracemalloc
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from fastapi import HTTPException
+from sqlmodel import Session, SQLModel, create_engine, insert
 
+from pixlstash.db_models import Face, Picture
 from pixlstash.routes.pictures._face_search import _score_best_faces
+from pixlstash.services.search_query_service import fetch_face_candidates
 
 
 def _unit(vec) -> np.ndarray:
@@ -143,13 +147,13 @@ def test_mixed_width_candidates_skip_only_incompatible_faces():
     assert per_query.shape == (1, 1)
 
 
-@pytest.mark.parametrize("count", [70, 1030])
+@pytest.mark.parametrize("count", [70, 1030, 17010])
 @pytest.mark.parametrize("n_queries", [1, 5])
 def test_every_face_of_a_library_scores_by_the_plain_formula(n_queries, count):
     """Faces are scaled to unit length a slice at a time. Over two or nine
-    slices, the last one short, with embeddings of any length, two equal ones on
-    one picture and some of zeros, the scores and the winning faces are those of
-    scaling them all at once."""
+    slices, the last one short, in the heap or in a mapping (17,010 faces), with
+    embeddings of any length, two equal ones on one picture and some of zeros,
+    the scores and the winning faces are those of scaling them all at once."""
     rng = np.random.default_rng(5)
     faces = rng.standard_normal((count, 16)) * rng.uniform(0.01, 30, (count, 1))
     faces = faces.astype(np.float32)
@@ -176,11 +180,13 @@ def test_every_face_of_a_library_scores_by_the_plain_formula(n_queries, count):
     np.testing.assert_allclose(per_query, sims[winners], rtol=0, atol=1e-6)
 
 
-@pytest.mark.parametrize("count", [500, 4096])
-def test_scoring_adds_one_copy_of_the_stored_faces(count):
+@pytest.mark.parametrize("count, copies", [(500, 1.5), (4096, 0.5)])
+def test_scoring_adds_one_copy_of_the_stored_faces(count, copies):
     """A search reads every face it may compare, and the stored bytes stay in
     memory until it answers. Scoring them needs the unpacked matrix on top, and
-    must not come near a second one: 50,000 faces are 98 MiB each time."""
+    must not come near a second one: 50,000 faces are 98 MiB each time. A large
+    matrix has a mapping of its own, so that the heap, which is what this
+    measures, does not keep its memory afterwards."""
     faces = np.random.default_rng(6).standard_normal((count, 512))
     candidates = [(i, [(i, _stored(face))]) for i, face in enumerate(faces)]
     stored = sum(len(rows[0][1]) for _, rows in candidates)
@@ -193,7 +199,82 @@ def test_scoring_adds_one_copy_of_the_stored_faces(count):
         tracemalloc.stop()
 
     assert len(picture_ids) == len(faces)
-    assert peak < 1.5 * stored, f"{peak / stored:.2f} copies of the stored faces"
+    assert peak < copies * stored, f"{peak / stored:.2f} copies of the stored faces"
+
+
+@pytest.fixture
+def stored_faces():
+    """Store one picture per given face model, each with one face, and return
+    what a face search for *model_pack* compares."""
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+
+        def store(packs, features):
+            ids = range(1, len(packs) + 1)
+            session.execute(
+                insert(Picture), [{"id": i, "file_path": f"{i}.png"} for i in ids]
+            )
+            session.execute(
+                insert(Face),
+                [
+                    {
+                        "id": 100 + i,
+                        "picture_id": i,
+                        "frame_index": 0,
+                        "face_index": 0,
+                        "features": features,
+                        "model_pack": pack,
+                    }
+                    for i, pack in zip(ids, packs)
+                ],
+            )
+            session.commit()
+
+        db = SimpleNamespace(run_immediate_read_task=lambda read: read(session))
+        yield store, lambda pack: fetch_face_candidates(db, None, pack)
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "packs, compared",
+    [
+        (["ours", "other", None, "ours"], [1, 4]),
+        ([None, "ours", None], [2]),
+        ([None, "other", None], []),
+        (["other", None], []),
+        ([None, None], [1, 2]),
+    ],
+)
+def test_a_search_compares_only_faces_of_its_own_model(stored_faces, packs, compared):
+    """Faces that name no model count only where no face names one, wherever in
+    the library the first face that does turns up."""
+    store, search = stored_faces
+    features = _stored([1, 0])
+    store(packs, features)
+
+    assert search("ours") == [(i, [(100 + i, features)]) for i in compared]
+    assert len(search(None)) == len(packs)
+
+
+def test_a_search_keeps_no_face_of_another_model_while_reading(stored_faces):
+    """After a change of face model most faces belong to the old one until they
+    are read again. A search holds the few it compares, not the whole library."""
+    store, search = stored_faces
+    features = _stored(np.ones(512))
+    count = 3000
+    store(["ours" if i % 10 == 0 else "other" for i in range(count)], features)
+
+    tracemalloc.start()
+    try:
+        found = search("ours")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert len(found) == count // 10
+    share = peak / (count * len(features))
+    assert share < 0.5, f"{share:.2f} of all stored faces in memory at once"
 
 
 def test_mixed_width_query_references_return_controlled_422():

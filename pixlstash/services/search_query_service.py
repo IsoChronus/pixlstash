@@ -253,23 +253,23 @@ def fetch_face_candidates(
                 Face.picture_id.in_(scope_id_subquery(session, candidate_ids))
             )
 
-        rows = session.execute(query).all()
-        if model_pack:
-            active_rows = [row for row in rows if row.model_pack == model_pack]
-            if active_rows:
-                rows = active_rows
-            elif rows and all(row.model_pack is None for row in rows):
-                logger.warning(
-                    "face-search: candidate embeddings have no model-pack "
-                    "provenance; using the wholly legacy set"
-                )
-            else:
-                rows = []
-
+        # A few hundred rows at a time, so that a face of another model is let go at
+        # once. Without ``yield_per`` every row is read before the loop starts, and
+        # the bytes left out leave gaps between the kept ones that stay unused.
+        rows = session.execute(query).yield_per(256)
         pic_embs: dict[int, list[tuple[int, bytes]]] = {}
-        for pic_id, face_id, features, _row_pack in rows:
-            if features:
+        legacy = bool(model_pack)  # until a face that names its model turns up
+        for pic_id, face_id, features, row_pack in rows:
+            if legacy and row_pack is not None:
+                legacy = False
+                pic_embs.clear()
+            if features and (legacy or not model_pack or row_pack == model_pack):
                 pic_embs.setdefault(int(pic_id), []).append((int(face_id), features))
+        if legacy and pic_embs:
+            logger.warning(
+                "face-search: candidate embeddings have no model-pack "
+                "provenance; using the wholly legacy set"
+            )
 
         return list(pic_embs.items())
 

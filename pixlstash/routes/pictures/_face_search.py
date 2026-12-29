@@ -24,6 +24,7 @@ reference faces agree?" without a second round trip.
 from __future__ import annotations
 
 import asyncio
+import mmap
 import random as _random
 from typing import List
 
@@ -58,6 +59,8 @@ _MAX_TOP_N = 500
 _MAX_POOL_M = 2000
 # Fewest faces scaled to unit length at a time.
 _MIN_NORM_ROWS = 64
+# From this size on, the face matrix gets a memory mapping of its own.
+_MAPPED_MATRIX_BYTES = 1024 * 1024
 
 
 class FaceLikenessMatchResponse(BaseModel):
@@ -175,7 +178,16 @@ def _score_best_faces(
     # their size, so it gets an eighth of them at a time. Many small slices would
     # cost time: numpy gives up the interpreter lock in the larger steps, and
     # beside a running background task each return can wait 5 ms.
-    face_matrix = np.frombuffer(bytearray().join(embeddings), dtype=np.float32)
+    size = sum(map(len, embeddings))
+    if size < _MAPPED_MATRIX_BYTES:
+        buffer = bytearray().join(embeddings)
+    else:
+        # The system gets a mapping back as soon as the search ends. The heap
+        # often keeps a freed block of this size, 20 MiB for 10,000 faces.
+        buffer = mmap.mmap(-1, size)
+        for embedding in embeddings:
+            buffer.write(embedding)
+    face_matrix = np.frombuffer(buffer, dtype=np.float32)
     face_matrix = face_matrix.reshape(-1, query_dim)  # (F, D)
     step = max(_MIN_NORM_ROWS, len(face_matrix) // 8)
     for start in range(0, len(face_matrix), step):
