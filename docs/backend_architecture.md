@@ -15438,8 +15438,9 @@ translates.
   and the clusters' order are worked out per call. Keeping them would take
   megabytes for a few large people. Task threads run in the server process, so
   these steps are few calls over whole blocks: numpy gives up the interpreter
-  lock in every call over about 500 elements, `hashlib` from 2 KB on, and beside
-  a busy thread each such call can wait up to 5 ms to have it again.
+  lock in most calls that compute over more than about 500 elements, `hashlib`
+  from 2 KB on, and beside a busy thread each such call can wait up to 5 ms to
+  have it again.
 - **Seeded from picked pictures** (#2738). `seed=<picture id>`, repeated (at
   most `MAX_SEEDS` = 500), answers `seeded`: a `FaceCluster` whose members are
   every face of the person ranked by likeness to the centroid of the seeds'
@@ -15475,7 +15476,8 @@ translates.
   picture ids of the last four clusterings a grid used are kept, because the
   grid asks once per stream batch. They are kept apart from the view's labels,
   which the grid starts from when it can: looking at other people in the view
-  does not make an open grid group its person again.
+  does not make an open grid group its person again, and a grid takes none of the
+  view's four places.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.
 

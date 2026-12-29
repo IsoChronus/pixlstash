@@ -634,9 +634,10 @@ def test_only_a_few_bytes_per_face_are_kept(monkeypatch):
         numbered = face_clusters.person_cluster_ids(None, 1)
         assert numbered == [[pid for pid, _ in group] for group in members]
     (labels,) = face_clusters._PERSON_LABELS.values()
-    ((ids, sizes),) = face_clusters._PERSON_CLUSTER_IDS.values()
+    (listed,) = face_clusters._PERSON_CLUSTER_IDS.values()
     assert labels.nbytes <= 2 * len(faces)
-    assert ids.nbytes + sizes.nbytes <= 5 * len(faces)
+    # An id a face, and a size for every two faces here.
+    assert listed.nbytes <= 6 * len(faces)
 
 
 def test_groups_are_kept_for_the_last_four_strictnesses(view):
@@ -664,15 +665,27 @@ def test_looking_at_other_groups_leaves_those_of_an_open_grid(view):
     assert len(view.grouped) == 5
 
 
+def test_an_open_grid_takes_no_place_of_the_view(view):
+    asked = [0.3, 0.4, 0.5, 0.6]
+    for threshold in asked:
+        view.get(threshold=threshold)
+    face_clusters.person_cluster_ids(view.vault, 1, APART)
+    assert len(view.grouped) == 5
+    for threshold in asked:
+        view.get(threshold=threshold)
+    assert len(view.grouped) == 5
+
+
 def test_two_requests_for_the_same_new_groups_take_one_place(view, monkeypatch):
     for threshold in [0.3, 0.4, 0.5]:
         view.get(threshold=threshold)
 
     real_labels = face_clusters._labels
+    faces, *_ = face_clusters.read_person(view.vault, 1, "buffalo_l")
 
     def grouped_meanwhile(units, picture_ids, threshold):
         monkeypatch.setattr(face_clusters, "_labels", real_labels)
-        face_clusters.person_cluster_ids(view.vault, 1, threshold)
+        face_clusters.person_clusters(faces, threshold)
         return real_labels(units, picture_ids, threshold)
 
     monkeypatch.setattr(face_clusters, "_labels", grouped_meanwhile)
@@ -718,8 +731,7 @@ def test_the_grids_first_page_reads_through_the_faces_once(view, monkeypatch):
     monkeypatch.setattr(face_clusters, "_groups_key", counted_key)
     shown = face_clusters.person_cluster_ids(view.vault, 1)
     assert len(keys) == 1
-    # The view finds what the grid kept.
-    assert _groups(view.get())[0] == [sorted(group) for group in shown]
+    assert face_clusters.person_cluster_ids(view.vault, 1) == shown
     assert view.grouped == [13]
 
 
@@ -748,3 +760,18 @@ def test_no_face_is_read_in_a_step_of_its_own(monkeypatch):
     first = face_clusters.person_clusters(faces)
     assert len(face_clusters._PERSON_LABELS) == 1
     assert face_clusters.person_clusters(faces) == first
+
+
+def test_grouping_leaves_nothing_on_the_vectors():
+    """A request holds the vectors to its end, so whatever numpy notes on each of
+    them while they are grouped adds to the highest memory of the request."""
+    vectors = np.random.default_rng(11).standard_normal((1000, 8), np.float32)
+    faces = list(enumerate(vectors))
+    cluster_faces([(pid, vec.copy()) for pid, vec in faces])
+    tracemalloc.start()
+    try:
+        cluster_faces(faces)
+        left, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert left < 20 * len(faces)
