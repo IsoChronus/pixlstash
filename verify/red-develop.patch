@@ -1,0 +1,56 @@
+diff --git a/frontend/src/main.js b/frontend/src/main.js
+index e21531509..620f39d88 100644
+--- a/frontend/src/main.js
++++ b/frontend/src/main.js
+@@ -9,7 +9,8 @@ import { createApp } from "vue";
+ import { createPinia } from "pinia";
+ import { createVuetify } from "vuetify";
+ import { readRememberedTheme } from "./utils/themeMemory";
+-import * as components from "./vuetifyComponents.js";
++import * as components from "vuetify/components";
++import * as directives from "vuetify/directives";
+ import router from "./router/index.js";
+ import { markEnd, markStart } from "./utils/perfMarks.js";
+ import { VMENU_DEFAULTS } from "./utils/menuKeyboard.js";
+@@ -379,6 +380,7 @@ const vuetify = createVuetify({
+   // Enter presses a focused button in a menu (`keepEnterOnMenuButton`).
+   defaults: { VMenu: VMENU_DEFAULTS },
+   components,
++  directives,
+ });
+ 
+ createApp(Root).use(createPinia()).use(vuetify).use(router).mount("#app");
+diff --git a/frontend/src/vuetifyComponents.js b/frontend/src/vuetifyComponents.js
+deleted file mode 100644
+index c6198fb5c..000000000
+--- a/frontend/src/vuetifyComponents.js
++++ /dev/null
+@@ -1,28 +0,0 @@
+-// The Vuetify components a template can use without importing them. The browser
+-// loads each of them, with its styles, before the app shows. A tag missing here
+-// shows nothing. `vuetifyComponents.test.js` keeps this list equal to the
+-// templates.
+-
+-// VApp gives the page's root element the classes `v-layout` and
+-// `v-layout--full-height`. Vuetify keeps their styles with VLayout.
+-import "vuetify/lib/components/VLayout/VLayout.css";
+-
+-export {
+-  VAlert,
+-  VApp,
+-  VCheckbox,
+-  VCheckboxBtn,
+-  VChip,
+-  VIcon,
+-  VMenu,
+-  VOverlay,
+-  VProgressCircular,
+-  VSelect,
+-  VSlider,
+-  VSnackbar,
+-  VSwitch,
+-  VTab,
+-  VTabs,
+-  VWindow,
+-  VWindowItem,
+-} from "vuetify/components";
