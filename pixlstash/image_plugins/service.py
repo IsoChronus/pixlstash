@@ -70,7 +70,7 @@ def _load_input_images(
     def fetch_pictures(session: Session, ids: list[int]):
         return session.exec(select(Picture).where(Picture.id.in_(ids))).all()
 
-    pictures = server.vault.db.run_task(fetch_pictures, picture_ids)
+    pictures = server.vault.db.run_immediate_read_task(fetch_pictures, picture_ids)
     picture_map = {pic.id: pic for pic in pictures if pic.id is not None}
 
     loaded: list[tuple[Picture, Image.Image, str, str]] = []

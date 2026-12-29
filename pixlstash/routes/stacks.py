@@ -1257,9 +1257,11 @@ def create_router(server) -> APIRouter:
         _announce_membership_change(context, changed_ids)
         _announce_set_ids(context, changed_ids)
         server.vault.likeness_rankings.clear()
-        pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
+        pictures = server.vault.db.run_immediate_read_task(
+            _fetch_stack_pictures, stack_id
+        )
         pictures = _ensure_stack_positions(request, stack_id, pictures)
-        payload = server.vault.db.run_task(fetch_stack_payload, stack_id)
+        payload = server.vault.db.run_immediate_read_task(fetch_stack_payload, stack_id)
         payload["picture_ids"] = _live_member_ids(pictures)
         return payload
 
@@ -1400,7 +1402,9 @@ def create_router(server) -> APIRouter:
 
         stack = server.vault.db.run_task(add_members, stack_id, picture_ids)
         server.vault.likeness_rankings.clear()
-        pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
+        pictures = server.vault.db.run_immediate_read_task(
+            _fetch_stack_pictures, stack_id
+        )
         context = operation_log_service.request_context(request)
         member_ids = [*picture_ids, *(pic.id for pic in pictures)]
         _announce_membership_change(context, member_ids)

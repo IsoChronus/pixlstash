@@ -1467,7 +1467,7 @@ def test_a_built_in_filter_keeps_a_transparent_pictures_transparency(
         )
         server = SimpleNamespace(
             vault=SimpleNamespace(
-                db=SimpleNamespace(run_task=lambda _fn, _ids: [pic]),
+                db=SimpleNamespace(run_immediate_read_task=lambda _fn, _ids: [pic]),
                 library_picture_path=lambda path: path,
             )
         )
@@ -1512,7 +1512,7 @@ def test_a_plugin_that_does_not_keep_transparency_still_gets_rgb():
         pic = SimpleNamespace(id=7, file_path=source, format="PNG", description="")
         server = SimpleNamespace(
             vault=SimpleNamespace(
-                db=SimpleNamespace(run_task=lambda _fn, _ids: [pic]),
+                db=SimpleNamespace(run_immediate_read_task=lambda _fn, _ids: [pic]),
                 library_picture_path=lambda path: path,
             )
         )
@@ -1567,7 +1567,7 @@ def _run_on_files(monkeypatch, plugin, sources: list[str], params: dict, **kwarg
     ]
     server = SimpleNamespace(
         vault=SimpleNamespace(
-            db=SimpleNamespace(run_task=lambda _fn, _ids: pictures),
+            db=SimpleNamespace(run_immediate_read_task=lambda _fn, _ids: pictures),
             library_picture_path=lambda path: path,
         )
     )
