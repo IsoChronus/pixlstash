@@ -1,0 +1,126 @@
+{
+ "xsmart": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ },
+ "xpurge": {
+  "branch": "perf/scrapheap-purge-records-2",
+  "clone": "pa-wfopen2r"
+ },
+ "xperson": {
+  "branch": "perf/person-edit-off-event-loop",
+  "clone": "pa-person"
+ },
+ "xfilter": {
+  "branch": "perf/filter-memory",
+  "clone": "pa-purge"
+ },
+ "xbinned": {
+  "branch": "perf/background-skips-scrapheap",
+  "clone": "pa-binned"
+ },
+ "xfacecheck": {
+  "branch": "perf/face-model-check",
+  "clone": "pa-binned"
+ },
+ "xclusters": {
+  "branch": "perf/face-clusters-reuse-2",
+  "clone": "pa-filter"
+ },
+ "xfacesearch": {
+  "branch": "perf/face-search-one-batch-2",
+  "clone": "pa-folders"
+ },
+ "xgzip": {
+  "branch": "perf/app-files-compressed-2",
+  "clone": "pa-filter"
+ },
+ "xwfopen": {
+  "branch": "perf/open-one-workflow",
+  "clone": "pa-wfopen2"
+ },
+ "xgrid": {
+  "branch": "perf/grid-list-walks",
+  "clone": "pa-grid"
+ },
+ "xundo": {
+  "branch": "perf/undo-large-change",
+  "clone": "pa-undo"
+ },
+ "xtemplates": {
+  "branch": "perf/template-list-reads",
+  "clone": "pa-smart"
+ },
+ "xwatch": {
+  "branch": "perf/watch-folder-passes",
+  "clone": "pa-clusters"
+ },
+ "xfacetime": {
+  "branch": "perf/face-search-one-batch-2",
+  "clone": "pa-folders"
+ },
+ "xredetect": {
+  "branch": "perf/detect-faces-again-memory",
+  "clone": "pa-wfopen"
+ },
+ "xfirstpage": {
+  "branch": "perf/grid-first-page",
+  "clone": "pa-grid"
+ },
+ "xtextsearch": {
+  "branch": "perf/text-search-scoring",
+  "clone": "pa-tsearch"
+ },
+ "xlayout": {
+  "branch": "perf/layout-move-reads",
+  "clone": "pa-folders"
+ },
+ "xpersonwhy": {
+  "branch": "perf/person-edit-off-event-loop",
+  "clone": "pa-person"
+ },
+ "xdrawnface": {
+  "branch": "perf/drawn-face-loading",
+  "clone": "pa-wfopen"
+ },
+ "xrating": {
+  "branch": "perf/sidebar-after-rating",
+  "clone": "pa-wfopen"
+ },
+ "xsizesort": {
+  "branch": "perf/sort-by-size",
+  "clone": "pa-binned"
+ },
+ "xtraining": {
+  "branch": "perf/training-list-and-dialog",
+  "clone": "pa-train"
+ },
+ "xgrid2": {
+  "branch": "perf/grid-list-walks-2",
+  "clone": "pa-gridx"
+ },
+ "xgrid2p": {
+  "branch": "perf/grid-list-walks-2",
+  "clone": "pa-gridx"
+ },
+ "xfolders": {
+  "branch": "perf/folder-tree",
+  "clone": "pa-folders"
+ },
+ "xfacepeak": {
+  "branch": "perf/face-search-one-batch-2",
+  "clone": "pa-folders"
+ },
+ "xsmartidle": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ },
+ "xstartfiles": {
+  "branch": "perf/start-files-smaller",
+  "clone": "pa-grid"
+ },
+ "xgrid2_where": {
+  "branch": "fix/grid-first-sort-place",
+  "clone": "pa-gridx"
+ }
+}
