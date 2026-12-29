@@ -1,0 +1,17 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -670,9 +670,13 @@
+         labels = _kept(
+             _PERSON_LABELS,
+             _groups_key(faces, threshold) if key is None else key,
+-            lambda: _small(_labels(units, picture_ids, threshold).tolist()),
++            lambda: _grouped(
++                units, picture_ids, _labels(units, picture_ids, threshold)
++            ),
+             store=key is None,
+         )
++    if len(faces) >= _FEWEST_KEPT:
++        return labels
+     return _grouped(units, picture_ids, labels)
+ 
+ 

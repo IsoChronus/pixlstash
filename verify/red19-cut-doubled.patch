@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/face_clusters.py b/pixlstash/services/face_clusters.py
+index bcc107a8c..fd25b3e40 100644
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -234,7 +234,7 @@ def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.n
+ def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
+     return fcluster(
+         linkage(units, method="average", metric="cosine"),
+-        t=1.0 - threshold,
++        t=2 * (1.0 - threshold),
+         criterion="distance",
+     )
+ 

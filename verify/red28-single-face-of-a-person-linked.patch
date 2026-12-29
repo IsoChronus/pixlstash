@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -661,8 +661,6 @@
+     their :func:`_groups_key`, from a caller that has it and keeps the answer
+     itself: it is given what is kept here, and nothing more is kept for it."""
+     picture_ids = [face.picture_id for face in faces]
+-    if len(faces) < 2:
+-        return [], picture_ids
+     units = _unit([face.vector for face in faces])
+     if len(faces) < _FEWEST_KEPT:
+         labels = _labels(units, picture_ids, threshold)

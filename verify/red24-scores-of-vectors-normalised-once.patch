@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/face_clusters.py b/pixlstash/services/face_clusters.py
+index bcc107a8c..3b26e0801 100644
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -188,7 +188,7 @@ def _grouped(
+         # `centrality`, keeping the centre. The scaled copy comes first, as there:
+         # both copies are then freed as one piece, large enough to go back to the
+         # system. One after the other they would stay with the thread.
+-        likeness = (_unit(vecs) @ (centre := centroid(vecs))).tolist()
++        likeness = (vecs @ (centre := centroid(vecs))).tolist()
+         members = sorted(
+             zip((picture_ids[i] for i in indices), likeness, strict=True),
+             key=lambda m: (-m[1], m[0]),

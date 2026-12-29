@@ -1,0 +1,13 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -632,9 +632,7 @@
+ def _kept(places: dict, key: int, make: Callable, store: bool = True) -> np.ndarray:
+     """What *places* holds for *key*, else from *make*, and then kept if *store*."""
+     with _PERSON_CLUSTERS_LOCK:
+-        kept = places.pop(key, None)
+-        if kept is not None:
+-            places[key] = kept
++        kept = places.get(key)
+     if kept is None:
+         kept = make()
+         if not store:
