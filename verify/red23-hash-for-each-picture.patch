@@ -1,0 +1,15 @@
+diff --git a/pixlstash/services/workflow_ghost_service.py b/pixlstash/services/workflow_ghost_service.py
+index e2967e516..58eca723c 100644
+--- a/pixlstash/services/workflow_ghost_service.py
++++ b/pixlstash/services/workflow_ghost_service.py
+@@ -280,9 +280,7 @@ def collect_ghost_candidates_in_session(
+                 picture_id=row.id,
+                 pixel_sha=row.pixel_sha,
+                 instance_hash=row.workflow_instance_hash,
+-                structural_hash=structural_hashes.setdefault(
+-                    structural_hash, structural_hash
+-                ),
++                structural_hash=structural_hash,
+                 positive_prompt=row.comfyui_positive_prompt,
+                 file_path=row.file_path,
+             )

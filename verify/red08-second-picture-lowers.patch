@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1059,7 +1059,7 @@
+                     },
+                 )
+                 # A second picture of the same path only raises False -> True.
+-                new_row["file_removed"] = new_row["file_removed"] or new_file_removed
++                new_row["file_removed"] = new_file_removed
+                 owned_path_shas.add(path_sha)
+             elif new_file_removed and not already_logged[1]:
+                 # A path first logged file_removed=False (protected file kept on
