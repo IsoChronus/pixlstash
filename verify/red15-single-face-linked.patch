@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -176,8 +176,6 @@
+         and the picture ids of the faces that matched no one.
+     """
+     picture_ids = [pid for pid, _ in faces]
+-    if len(faces) < 2:
+-        return [], picture_ids
+     units = _unit([vec for _, vec in faces])
+     return _grouped(units, picture_ids, _labels(units, picture_ids, threshold))
+ 

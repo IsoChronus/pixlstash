@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -198,7 +198,7 @@
+         # `centrality` and `centroid` of the vecs, sharing their steps. Two
+         # faces are equally close to their centre but for the last bits, which
+         # then order them: the second `_unit` keeps those bits.
+-        again = _unit(vecs)
++        again = vecs
+         centre = _unit(again.mean(axis=0))
+         members = sorted(
+             zip(

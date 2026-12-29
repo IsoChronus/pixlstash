@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -654,7 +654,7 @@
+         # ponytail: keeps the four keys used last; more if five people's groups are
+         # in use at once.
+         with _PERSON_CLUSTERS_LOCK:
+-            while key not in places and len(places) >= 4:
++            while len(places) >= 4:
+                 places.pop(next(iter(places)))
+             places[key] = kept
+     return kept

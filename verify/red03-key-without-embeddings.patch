@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -637,7 +637,7 @@
+     # as `np.asarray` does in `_unit`, and it takes about four times as long.
+     key = hash(threshold)
+     for face in faces:
+-        key = hash((key, face.picture_id, hash(face.vector.tobytes())))
++        key = hash((key, face.picture_id))
+     return key
+ 
+ 

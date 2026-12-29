@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -707,7 +707,7 @@
+         return _small([n for m in members for n in (len(m), *(pid for pid, _ in m))])
+ 
+     # The grid asks once for its count and again for every stream batch.
+-    left = iter(_kept(_PERSON_CLUSTER_IDS, key, listed).tolist())
++    left = iter(_kept(_PERSON_LABELS, hash(("grid", key)), listed).tolist())
+     return [list(islice(left, size)) for size in left]
+ 
+ 

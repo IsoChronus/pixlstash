@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -111,7 +111,7 @@
+ 
+ 
+ def _unit(vectors) -> np.ndarray:
+-    listed = isinstance(vectors, list)
++    listed = False
+     if listed:
+         # As one block. `np.asarray` gives up the interpreter lock for each vector
+         # of a list, and beside other Python work it can wait up to 5 ms for it again.
