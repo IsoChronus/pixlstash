@@ -1,0 +1,13 @@
+diff --git a/frontend/src/composables/useSidebarRefresh.js b/frontend/src/composables/useSidebarRefresh.js
+index 1d621ef16c..141ed5660f 100644
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -126,7 +126,7 @@ export function useSidebarRefresh({ sidebarRef }) {
+   });
+ 
+   return {
+-    refreshSidebar,
++    refreshSidebar: refreshSidebarDebounced,
+     refreshSidebarDebounced,
+     refreshSidebarPicturesDebounced,
+   };

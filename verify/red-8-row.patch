@@ -1,0 +1,13 @@
+diff --git a/frontend/src/composables/useSidebarRefresh.js b/frontend/src/composables/useSidebarRefresh.js
+index 1d621ef16c..5739efb300 100644
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -10,7 +10,7 @@ const SIDEBAR_REFRESH_PICTURES_DEBOUNCE_MS = 800;
+ // pictures one by one would keep it busy with refreshes alone. Three debounced
+ // refreshes may follow each other as fast as the debounce lets them. In a longer
+ // run they start on average this long apart, for each person in the sidebar.
+-const SIDEBAR_REFRESHES_IN_A_ROW = 3;
++const SIDEBAR_REFRESHES_IN_A_ROW = 1;
+ const SIDEBAR_REFRESH_GAP_PER_PERSON_MS = 4;
+ 
+ /**

@@ -1,0 +1,13 @@
+diff --git a/frontend/src/composables/useSidebarRefresh.js b/frontend/src/composables/useSidebarRefresh.js
+index 1d621ef16c..e42808ecbc 100644
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -94,7 +94,7 @@ export function useSidebarRefresh({ sidebarRef }) {
+     sidebarRefreshDebounceTimeout = setTimeout(
+       () => {
+         sidebarRefreshDebounceTimeout = null;
+-        gapsOverAt = Math.max(gapsOverAt, performance.now()) + gap;
++        gapsOverAt = Infinity;
+         refreshSidebar();
+       },
+       Math.max(SIDEBAR_REFRESH_DEBOUNCE_MS, nextAllowed - performance.now()),
