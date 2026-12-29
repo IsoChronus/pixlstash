@@ -180,7 +180,7 @@ def test_scoring_adds_one_copy_of_the_stored_faces():
     """A search reads every face it may compare, and the stored bytes stay in
     memory until it answers. Scoring them needs the unpacked matrix on top, and
     must not need a second one: 50,000 faces are 98 MiB each time."""
-    faces = np.random.default_rng(6).standard_normal((4096, 512))
+    faces = np.random.default_rng(6).standard_normal((3 * _NORM_ROWS, 512))
     candidates = [(i, [(i, _stored(face))]) for i, face in enumerate(faces)]
     stored = sum(len(rows[0][1]) for _, rows in candidates)
 

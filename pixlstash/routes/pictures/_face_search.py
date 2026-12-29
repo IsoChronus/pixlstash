@@ -57,8 +57,10 @@ _DEFAULT_TOP_N = 20
 _MAX_TOP_N = 500
 _MAX_POOL_M = 2000
 # Faces scaled to unit length at a time. `norm` squares them into an array of
-# their size (128 KiB for 512-float embeddings).
-_NORM_ROWS = 64
+# their size, 8 MiB for 512-float embeddings. Much smaller slices cost time:
+# every numpy step hands over the interpreter lock, and beside a running
+# background task each return can wait 5 ms.
+_NORM_ROWS = 4096
 
 
 class FaceLikenessMatchResponse(BaseModel):
