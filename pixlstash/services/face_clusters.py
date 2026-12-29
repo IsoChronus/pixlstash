@@ -37,13 +37,17 @@ and ``dataset_picker.pick_references`` (the training-set picker).
 
 from __future__ import annotations
 
-import hashlib
+import mmap
+import sys
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import islice
+from typing import Callable, Iterator
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import pdist
 from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import Character, CharacterReferenceMember, Face, Picture
@@ -62,9 +66,27 @@ STRICTNESS = {"loose": 0.35, "normal": SAME_PERSON, "strict": 0.55}
 # faces is clustered on a sample of this many.
 _MOST_LINKED = 5000
 
-# person_cluster_ids' last answers, keyed on everything they are computed from.
-_PERSON_CLUSTERS: dict[tuple, list[list[int]]] = {}
+# What person_clusters and person_cluster_ids rebuild their last answers from, in
+# arrays of a few bytes per face, keyed on everything it is computed from. First
+# each face's group, for the cluster view.
+_PERSON_LABELS: dict[int, np.ndarray] = {}
+# Then, for the grid, each cluster's size with its picture ids after it. Kept apart,
+# so that looking at other people in the cluster view cannot push out the groups an
+# open grid is filtered on.
+_PERSON_CLUSTER_IDS: dict[int, np.ndarray] = {}
 _PERSON_CLUSTERS_LOCK = threading.Lock()
+# The cluster view keeps a person's groups from this many faces on. Fewer are
+# grouped in a few milliseconds, and their first answer would be slower for the key.
+_FEWEST_KEPT = 75
+
+# The fewest vectors of a table that are worked on at a time.
+_FEWEST_AT_ONCE = 64
+
+# A table of vectors has pages of its own from this many bytes on: 256 faces.
+_OWN_PAGES = 1 << 20
+
+# A smaller block that a worker thread keeps after a grouping is not worth asking for.
+_KEPT_BY_THREADS = 1 << 19
 
 # A sheet cuts into six panels sharing one source picture; four of a person's
 # pictures from one source is a sheet, not an edit or two.
@@ -100,9 +122,50 @@ def vector(features) -> np.ndarray | None:
     return arr
 
 
+def _table(rows: int, width: int) -> np.ndarray:
+    """An empty table of *rows* vectors.
+
+    A large one has pages of its own, which go back to the system with it. The C
+    library can keep a freed block of that size, and the server would stay larger
+    by it after one look at a person with many pictures.
+    """
+    size = rows * width * 8
+    if size < _OWN_PAGES:
+        return np.empty((rows, width))
+    return np.ndarray((rows, width), buffer=mmap.mmap(-1, size))
+
+
+def _parts(rows: np.ndarray) -> Iterator[np.ndarray]:
+    """*rows* as a few views of many rows each, so that what is worked out for all
+    of them never takes a second table."""
+    step = max(_FEWEST_AT_ONCE, len(rows) // 8)
+    for start in range(0, len(rows), step):
+        yield rows[start : start + step]
+
+
+def _scaled(rows: np.ndarray) -> np.ndarray:
+    """*rows*, each divided by its length in place."""
+    for part in _parts(rows):
+        part /= np.maximum(np.linalg.norm(part, axis=-1, keepdims=True), 1e-8)
+    return rows
+
+
 def _unit(vectors) -> np.ndarray:
-    arr = np.asarray(vectors, dtype=np.float64)
-    return arr / np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-8)
+    if not isinstance(vectors, list):
+        arr = np.asarray(vectors, dtype=np.float64)
+        return arr / np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-8)
+    # In parts of many vectors each. `np.asarray` gives up the interpreter lock for
+    # each vector of a list, and beside other Python work it can wait up to 5 ms for
+    # it again.
+    # Joined from views: an array whose bytes were read keeps a note on them for as
+    # long as it lives, and the faces live until the request ends.
+    table = _table(len(vectors), len(vectors[0]))
+    done = 0
+    for part in _parts(table):
+        views = [vec[:] for vec in vectors[done : done + len(part)]]
+        part[:] = np.frombuffer(b"".join(views), views[0].dtype).reshape(part.shape)
+        done += len(part)
+    return _scaled(table)
 
 
 def centroid(vectors) -> np.ndarray:
@@ -154,25 +217,40 @@ def cluster_faces(
         ``(clusters, unclustered)``: clusters of two or more, largest first,
         and the picture ids of the faces that matched no one.
     """
+    picture_ids = [pid for pid, _ in faces]
     if len(faces) < 2:
-        return [], [pid for pid, _ in faces]
+        return [], picture_ids
     units = _unit([vec for _, vec in faces])
-    labels = _labels(units, [pid for pid, _ in faces], threshold)
-    groups: dict[int, list[int]] = {}
-    for index, label in enumerate(labels):
-        groups.setdefault(int(label), []).append(index)
+    return _grouped(units, picture_ids, _labels(units, picture_ids, threshold))
+
+
+def _grouped(
+    units: np.ndarray, picture_ids: list[int], labels: np.ndarray
+) -> tuple[list[Cluster], list[int]]:
+    """:func:`cluster_faces`' answer from each face's group in *labels*."""
+    # One table with the faces of each group next to each other, in place of a copy
+    # or two for each group.
+    order = labels.argsort(kind="stable")
+    table = units.take(order, axis=0, out=_table(*units.shape), mode="clip")
+    ids = [picture_ids[i] for i in order.tolist()]
+    ordered = labels[order]
+    starts = ((ordered[1:] != ordered[:-1]).nonzero()[0] + 1).tolist()
     clusters, unclustered = [], []
-    for indices in groups.values():
-        if len(indices) == 1:
-            unclustered.append(faces[indices[0]][0])
+    for start, end in zip([0, *starts], [*starts, len(ids)], strict=True):
+        vecs, members = table[start:end], ids[start:end]
+        if len(members) == 1:
+            unclustered.append(members[0])
             continue
-        vecs = units[indices]
         cohesion = _cohesion(vecs)
-        members = sorted(
-            zip((faces[i][0] for i in indices), centrality(vecs), strict=True),
+        # `centrality` and `centroid` of the vecs, sharing their steps. Two
+        # faces are equally close to their centre but for the last bits, which
+        # then order them: scaling the unit vectors once more keeps those bits.
+        centre = _unit(_scaled(vecs).mean(axis=0))
+        ranked = sorted(
+            zip(members, (vecs @ centre).tolist(), strict=True),
             key=lambda m: (-m[1], m[0]),
         )
-        clusters.append(Cluster(members, cohesion, centroid(vecs)))
+        clusters.append(Cluster(ranked, cohesion, centre))
     clusters.sort(key=lambda c: (-len(c.members), c.members[0][0]))
     return clusters, sorted(unclustered)
 
@@ -211,11 +289,34 @@ def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.n
 
 
 def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
-    return fcluster(
-        linkage(units, method="average", metric="cosine"),
-        t=1.0 - threshold,
+    # Between unit vectors the squared distance is twice the cosine distance, and
+    # scipy works it out faster. Twice the cut gives the same groups.
+    pairs = len(units) * (len(units) - 1) // 2
+    labels = fcluster(
+        linkage(pdist(units, "sqeuclidean", out=_table(1, pairs)[0]), method="average"),
+        t=2.0 * (1.0 - threshold),
         criterion="distance",
     )
+    _give_back(pairs * 8)
+    return labels
+
+
+def _give_back(size: int) -> None:
+    """Return a block of *size* bytes that this thread just freed to the system.
+
+    ``linkage`` works on its own copy of the distances. On Linux the freed copy
+    stays with the worker thread, one for each thread, until about twice its size
+    is free at the end of that thread's memory. The blocks here pass that limit.
+    Nobody writes to them, so they take no memory themselves.
+    """
+    if size < _KEPT_BY_THREADS or not sys.platform.startswith("linux"):
+        return
+    # No larger than the freed copy: a larger block would raise the limit.
+    block = min(size, 2 << 20)
+    spare = [np.empty(block, np.uint8) for _ in range((2 * size + (8 << 20)) // block)]
+    # A list frees its last item first. The first block has to go first, so that all
+    # of them and the copy are one free piece when the last one goes.
+    spare.reverse()
 
 
 def _cohesion(units: np.ndarray) -> float:
@@ -593,41 +694,84 @@ def reference_shares(
     return best, shares
 
 
+def _groups_key(faces: list[PersonFace], threshold: float) -> int:
+    """Everything the groups of *faces* are computed from."""
+    # Not `hashlib`: from 2 KB on, a whole vector, it gives up the interpreter lock
+    # as `np.asarray` does in `_unit`, and it takes about four times as long.
+    key = hash(threshold)
+    for face in faces:
+        key = hash((key, face.picture_id, hash(face.vector.tobytes())))
+    return key
+
+
+def _kept(places: dict, key: int, make: Callable, store: bool = True) -> np.ndarray:
+    """What *places* holds for *key*, else from *make*, and then kept if *store*."""
+    with _PERSON_CLUSTERS_LOCK:
+        kept = places.pop(key, None)
+        if kept is not None:
+            places[key] = kept
+    if kept is None:
+        kept = make()
+        if not store:
+            return kept
+        # ponytail: keeps the four keys used last; more if five people's groups are
+        # in use at once.
+        with _PERSON_CLUSTERS_LOCK:
+            while key not in places and len(places) >= 4:
+                places.pop(next(iter(places)))
+            places[key] = kept
+    return kept
+
+
+def _small(numbers: list[int]) -> np.ndarray:
+    """*numbers*, none below zero, in the smallest type that holds them."""
+    return np.array(numbers, np.min_scalar_type(max(numbers, default=0)))
+
+
+def person_clusters(
+    faces: list[PersonFace], threshold: float = SAME_PERSON, key: int | None = None
+) -> tuple[list[Cluster], list[int]]:
+    """:func:`cluster_faces` of a person's *faces*. From ``_FEWEST_KEPT`` faces on,
+    the group of each face, the slow part, is kept for the next caller. *key* is
+    their :func:`_groups_key`, from a caller that has it and keeps the answer
+    itself: it is given what is kept here, and nothing more is kept for it."""
+    picture_ids = [face.picture_id for face in faces]
+    if len(faces) < 2:
+        return [], picture_ids
+    units = _unit([face.vector for face in faces])
+    if len(faces) < _FEWEST_KEPT:
+        labels = _labels(units, picture_ids, threshold)
+    else:
+        labels = _kept(
+            _PERSON_LABELS,
+            _groups_key(faces, threshold) if key is None else key,
+            lambda: _small(_labels(units, picture_ids, threshold).tolist()),
+            store=key is None,
+        )
+    return _grouped(units, picture_ids, labels)
+
+
 def person_cluster_ids(
     vault, character_id: int, threshold: float = SAME_PERSON
 ) -> list[list[int]] | None:
     """The picture ids of each of the person's clusters, as the cluster view
     numbers them: "Cluster N" is entry ``N - 1``. ``None`` for no person.
-
-    Recomputed on each call, like the view; nothing is stored.
     """
     found = read_person(vault, character_id, model_pack_of(vault))
     if found is None:
         return None
     faces = found[0]
-    # The grid asks once for its count and again for every stream batch; the
-    # linkage is what costs (about 3 s at 5k faces), the read is not. Keyed on
-    # the faces read, so any change to them clusters afresh.
-    digest = hashlib.blake2b(digest_size=16)
-    for face in faces:
-        digest.update(face.picture_id.to_bytes(8, "little"))
-        digest.update(face.vector.tobytes())
-    key = (character_id, threshold, digest.digest())
-    with _PERSON_CLUSTERS_LOCK:
-        cached = _PERSON_CLUSTERS.get(key)
-    if cached is not None:
-        return [list(ids) for ids in cached]
-    clusters, _ = cluster_faces(
-        [(face.picture_id, face.vector) for face in faces], threshold
-    )
-    result = [[pid for pid, _ in c.members] for c in clusters]
-    # ponytail: keeps the last four keys, oldest out first; an LRU if several
-    # people's grids are filtered at once.
-    with _PERSON_CLUSTERS_LOCK:
-        while len(_PERSON_CLUSTERS) >= 4:
-            _PERSON_CLUSTERS.pop(next(iter(_PERSON_CLUSTERS)))
-        _PERSON_CLUSTERS[key] = result
-    return [list(ids) for ids in result]
+    if len(faces) < 2:
+        return []
+    key = _groups_key(faces, threshold)
+
+    def listed() -> np.ndarray:
+        members = [c.members for c in person_clusters(faces, threshold, key)[0]]
+        return _small([n for m in members for n in (len(m), *(pid for pid, _ in m))])
+
+    # The grid asks once for its count and again for every stream batch.
+    left = iter(_kept(_PERSON_CLUSTER_IDS, key, listed).tolist())
+    return [list(islice(left, size)) for size in left]
 
 
 def _save_in_session(
