@@ -106,6 +106,18 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   // Remember one trailing read per kind so the final cache is authoritative.
   const trailingInvalidations = new Set();
 
+  // The people on the pictures just rated, until the sidebar takes them. A
+  // person's thumbnail is cut from their best-rated picture, so it may change.
+  let ratedPeople = new Set();
+  function noteRatedPeople(ids) {
+    for (const id of ids) ratedPeople.add(id);
+  }
+  function takeRatedPeople() {
+    const ids = ratedPeople;
+    ratedPeople = new Set();
+    return ids;
+  }
+
   // Bumped by reset(). A response tagged with a stale epoch is dropped instead
   // of being written into the cache - otherwise a list fetched under the
   // previous credential could land after a logout and render to the next one.
@@ -291,6 +303,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     fetchedAt.value = zeroed();
     pending.value = falsed();
     lastUsedSet.value = null;
+    ratedPeople.clear();
   }
 
   // Logout / login / share-token entry / vault switch all funnel through the
@@ -315,6 +328,8 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     // actions
     refresh,
     invalidate,
+    noteRatedPeople,
+    takeRatedPeople,
     reset,
   };
 });

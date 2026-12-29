@@ -21,6 +21,7 @@ from typing import Optional
 
 from pixlstash.db_models import (
     Detection,
+    Face,
     Picture,
     PictureProjectMember,
     Project,
@@ -137,6 +138,9 @@ class ApplyScoresResponse(BaseModel):
     missing_ids: list[int] = []
     missing_count: int
     reset_triggered: bool
+    # People with a face on a picture whose rating changed. None for a scoped
+    # token: a face can name a person outside its grant.
+    character_ids: Optional[list[int]] = None
 
 
 class StackCoverChange(BaseModel):
@@ -872,17 +876,32 @@ def register_routes(router, server):
                         )
                 reset_triggered = anchors["reset"]
 
+            # A person's face is cut from their best-rated picture, so these are
+            # the only people whose face this rating can change.
+            character_ids = None
+            if scope_allowed is None:
+                character_ids = session.exec(
+                    select(Face.character_id)
+                    .where(
+                        Face.picture_id.in_(scope_id_subquery(session, updated_ids)),
+                        Face.character_id.is_not(None),
+                    )
+                    .distinct()
+                    .order_by(Face.character_id)
+                ).all()
+
             return (
                 sorted(updated_ids),
                 sorted(skipped_ids),
                 sorted(missing_ids),
                 reset_triggered,
+                character_ids,
             )
 
         # Recorded as ONE operation so Ctrl+Z reverts the whole batch of ratings
         # rather than one picture at a time.
         (
-            (updated_ids, skipped_ids, missing_ids, reset_triggered),
+            (updated_ids, skipped_ids, missing_ids, reset_triggered, character_ids),
             _,
         ) = operation_log_service.run_recorded_metadata_task(
             server.vault,
@@ -916,6 +935,7 @@ def register_routes(router, server):
             "missing_ids": missing_ids,
             "missing_count": len(missing_ids),
             "reset_triggered": bool(reset_triggered),
+            "character_ids": character_ids,
         }
 
     @router.post(

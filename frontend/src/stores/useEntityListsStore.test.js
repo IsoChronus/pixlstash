@@ -307,6 +307,18 @@ describe("useEntityListsStore", () => {
     expect(listProjects).not.toHaveBeenCalled();
   });
 
+  it("gives the noted people out once, and forgets them on a reset", () => {
+    const store = useEntityListsStore();
+    store.noteRatedPeople([7, 9]);
+    store.noteRatedPeople([9]);
+    expect([...store.takeRatedPeople()]).toEqual([7, 9]);
+    expect(store.takeRatedPeople().size).toBe(0);
+
+    store.noteRatedPeople([7]);
+    transitionAuthContext();
+    expect(store.takeRatedPeople().size).toBe(0);
+  });
+
   it("discards a response that was in flight across the transition", async () => {
     const store = useEntityListsStore();
     const previousSession = deferred();

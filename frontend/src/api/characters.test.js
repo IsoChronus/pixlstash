@@ -12,6 +12,7 @@ import {
   patchCharacter,
   deleteCharacter,
   getCharacterMembership,
+  getCharacterThumbnail,
   addCharacterFaces,
   addCharacterFaceAssignments,
   removeCharacterFaces,
@@ -39,6 +40,24 @@ describe("api/characters", () => {
     expect(apiClient.get).toHaveBeenCalledWith("/characters", {
       params: { project_id: 7 },
     });
+  });
+
+  it("getCharacterThumbnail returns the image, its ETag and its picture", async () => {
+    apiClient.get.mockResolvedValue({
+      data: "test-image",
+      headers: { etag: "test-etag", "x-face-picture-id": "31" },
+    });
+    expect(await getCharacterThumbnail(7)).toEqual({
+      blob: "test-image",
+      etag: "test-etag",
+      pictureId: 31,
+    });
+    expect(apiClient.get).toHaveBeenCalledWith("/characters/7/thumbnail", {
+      responseType: "blob",
+    });
+
+    apiClient.get.mockResolvedValue({ data: "test-image" });
+    expect((await getCharacterThumbnail(7)).pictureId).toBeNaN();
   });
 
   // CONTRACT. Both routes declare `response_model=CharacterMutationResponse`

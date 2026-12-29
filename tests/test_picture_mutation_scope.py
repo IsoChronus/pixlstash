@@ -43,7 +43,7 @@ import pixlstash.routes.comfyui as comfyui_module
 import pixlstash.routes.pictures._crud as crud_module
 import pixlstash.routes.pictures._misc as misc_module
 import pixlstash.routes.pictures._thumbnails as thumbnails_module
-from pixlstash.db_models import Picture, Tag, UserToken
+from pixlstash.db_models import Face, Picture, Tag, UserToken
 from pixlstash.routes.pictures import _helpers as helpers_module
 from pixlstash.server import Server
 from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
@@ -949,6 +949,51 @@ def test_apply_scores_owner_sees_all(env, monkeypatch):
     )
     assert r.status_code == 200, r.text
     assert r.json()["updated_count"] >= 1, r.text
+
+
+def test_apply_scores_names_the_rated_people_to_the_owner_only(env, monkeypatch):
+    """The owner's sidebar draws the named people's faces again. A scoped token
+    is not told: a face can name a person outside its grant."""
+    server, client, picture_ids, character_id = env
+    rated, unchanged = picture_ids[0], picture_ids[1]
+    other = client.post(f"{API}/characters", json={"name": "Not rated"}).json()
+
+    def _add_faces(session):
+        for picture_id, index, person in (
+            (rated, 0, character_id),
+            (rated, 1, character_id),
+            (rated, 2, None),
+            (unchanged, 0, other["character"]["id"]),
+        ):
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=index,
+                    character_id=person,
+                    bbox=[0, 0, 32, 32],
+                )
+            )
+        session.get(Picture, unchanged).score = 4
+        session.commit()
+
+    server.vault.db.run_task(_add_faces)
+
+    def _rate(score):
+        r = client.post(
+            f"{API}/pictures/apply-scores",
+            json={
+                "scores": {str(rated): score, str(unchanged): 4},
+                "only_unscored": False,
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["updated_ids"] == [rated], r.text
+        return r.json()["character_ids"]
+
+    assert _rate(3) == [character_id]
+    _scope_to(monkeypatch, [crud_module], {rated, unchanged})
+    assert _rate(5) is None
 
 
 def test_run_plugin_denied_when_any_out_of_scope(env, monkeypatch):

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ref } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 
+import { useEntityListsStore } from "../stores/useEntityListsStore.js";
 import { useFilterStore } from "../stores/useFilterStore.js";
 import { useGridScoring } from "./useGridScoring.js";
 import { applyScores } from "../api/pictures";
@@ -30,6 +31,7 @@ function makeHarness() {
     );
   });
   const skipNextWsRefresh = ref(false);
+  const emit = vi.fn();
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -49,7 +51,7 @@ function makeHarness() {
     guestScoreMap: ref(new Map()),
     guestConsentBannerVisible: ref(false),
     pendingGuestScoreIntent: ref(null),
-    emit: vi.fn(),
+    emit,
     debouncedFetchAllGridImages: vi.fn(),
     fetchImageInfo: vi.fn(),
     rebuildGridImagesFromLastFetch: vi.fn(),
@@ -57,7 +59,7 @@ function makeHarness() {
     updateVisibleThumbnails: vi.fn(),
     removeImagesById,
   });
-  return { scoring, allGridImages, removeImagesById, skipNextWsRefresh };
+  return { scoring, allGridImages, removeImagesById, skipNextWsRefresh, emit };
 }
 
 beforeEach(() => {
@@ -106,6 +108,33 @@ describe("scoring while the unscored filter is on", () => {
     const h = makeHarness();
     await h.scoring.applyScoresByEntries([["2", 4]]);
     expect(h.removeImagesById).not.toHaveBeenCalled();
+    expect(h.allGridImages.value.map((i) => i.score)).toEqual([0, 4, null]);
+  });
+});
+
+// The sidebar takes these people when it refreshes, and asks for their faces.
+describe("the people on a rated picture", () => {
+  it("are noted before the sidebar is told to refresh", async () => {
+    const h = makeHarness();
+    const lists = useEntityListsStore();
+    applyScores.mockResolvedValueOnce({ character_ids: [7, 9] });
+    let atRefresh;
+    h.emit.mockImplementation(() => (atRefresh = lists.takeRatedPeople()));
+    await h.scoring.applyScoresByEntries([["2", 4]]);
+    expect(h.emit).toHaveBeenCalledWith("refresh-sidebar");
+    expect([...atRefresh]).toEqual([7, 9]);
+
+    // Stars set on a card leave the refresh to the server's event.
+    applyScores.mockResolvedValueOnce({ character_ids: [9] });
+    await h.scoring.applyScore({ id: 1 }, 3);
+    expect([...lists.takeRatedPeople()]).toEqual([9]);
+  });
+
+  it("are not named to a scoped token, and the rating still shows", async () => {
+    const h = makeHarness();
+    applyScores.mockResolvedValueOnce({ character_ids: null });
+    await h.scoring.applyScoresByEntries([["2", 4]]);
+    expect(useEntityListsStore().takeRatedPeople().size).toBe(0);
     expect(h.allGridImages.value.map((i) => i.score)).toEqual([0, 4, null]);
   });
 });

@@ -988,8 +988,10 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads.
+            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads,
+            # and the picture a person's face came from, which the sidebar reads.
             expose_headers=[
+                "X-Face-Picture-Id",
                 "X-Skin-Detail-Drawn",
                 "X-Skin-Detail-Skipped",
                 "X-Skin-Detail-Applied",
