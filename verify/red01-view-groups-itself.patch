@@ -1,0 +1,13 @@
+--- a/pixlstash/routes/character_face_clusters.py
++++ b/pixlstash/routes/character_face_clusters.py
+@@ -195,7 +195,9 @@
+                 status_code=422,
+                 detail=f"Picture {centre} is not one of this person's faces.",
+             )
+-        clusters, unclustered = face_clusters.person_clusters(faces, threshold)
++        clusters, unclustered = face_clusters.cluster_faces(
++            [(face.picture_id, face.vector) for face in faces], threshold
++        )
+         best, shares = face_clusters.reference_shares(clusters, reference)
+         in_reference = [by_id[pid].vector for pid in reference if pid in by_id]
+         if in_reference:

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -238,7 +238,7 @@
+     # scipy works it out faster. Twice the cut gives the same groups.
+     return fcluster(
+         linkage(units, method="average", metric="sqeuclidean"),
+-        t=2.0 * (1.0 - threshold),
++        t=1.0 - threshold,
+         criterion="distance",
+     )
+ 

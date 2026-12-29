@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -164,8 +164,6 @@
+         ``(clusters, unclustered)``: clusters of two or more, largest first,
+         and the picture ids of the faces that matched no one.
+     """
+-    if len(faces) < 2:
+-        return [], [pid for pid, _ in faces]
+     picture_ids = [pid for pid, _ in faces]
+     units = _unit([vec for _, vec in faces])
+     return _grouped(units, picture_ids, _labels(units, picture_ids, threshold))

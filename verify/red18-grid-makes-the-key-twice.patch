@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -691,7 +691,7 @@
+     key = _groups_key(faces, threshold)
+ 
+     def listed() -> np.ndarray:
+-        members = [c.members for c in person_clusters(faces, threshold, key)[0]]
++        members = [c.members for c in person_clusters(faces, threshold)[0]]
+         return _small([n for m in members for n in (len(m), *(pid for pid, _ in m))])
+ 
+     # The grid asks once for its count and again for every stream batch.

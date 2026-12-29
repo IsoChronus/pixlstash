@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -190,7 +190,7 @@
+             # `centrality`, with the centre at hand.
+             zip(
+                 (picture_ids[i] for i in indices),
+-                (_unit(vecs) @ centre).tolist(),
++                (vecs @ centre).tolist(),
+                 strict=True,
+             ),
+             key=lambda m: (-m[1], m[0]),

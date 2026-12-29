@@ -1,0 +1,20 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -74,7 +74,7 @@
+ _PERSON_CLUSTERS_LOCK = threading.Lock()
+ # The cluster view keeps a person's groups from this many faces on. Fewer are
+ # grouped in a few milliseconds, and their first answer would be slower for the key.
+-_FEWEST_KEPT = 75
++_FEWEST_KEPT = 2
+ 
+ # A sheet cuts into six panels sharing one source picture; four of a person's
+ # pictures from one source is a sheet, not an edit or two.
+@@ -664,7 +664,7 @@
+     if len(faces) < 2:
+         return [], picture_ids
+     units = _unit([face.vector for face in faces])
+-    if len(faces) < _FEWEST_KEPT:
++    if len(faces) < 2:
+         labels = _labels(units, picture_ids, threshold)
+     else:
+         labels = _kept(
