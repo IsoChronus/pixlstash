@@ -4050,9 +4050,7 @@ async function fetchCharacters() {
   try {
     const [nextCharacters] = await entityLists.invalidate(["characters"]);
     entityNames.mergeCharacterNames(nextCharacters);
-    for (const char of nextCharacters) {
-      fetchCharacterThumbnail(char.id);
-    }
+    fetchChangedThumbnails(nextCharacters);
   } catch (e) {
     setError(e.message);
   } finally {
@@ -4064,6 +4062,8 @@ function refreshSidebar(options = {}) {
   if (options?.flashCounts) {
     flashCountsNextFetch.value = true;
   }
+  askedEarly = 0;
+  fetchRatedThumbnails();
   fetchCharacters();
   fetchPictureSets();
   fetchProjects();
@@ -4072,7 +4072,55 @@ function refreshSidebar(options = {}) {
   fetchLibraryFolders();
 }
 
+// The list row each person's thumbnail was last asked for. A row names the
+// picture its thumbnail is cut from, so while that stays the same the thumbnail
+// does too, and a refresh asks only for the ones that changed: many people made
+// one request each on every refresh, and those delayed everything else.
+let askedThumbnails = new Map();
+function fetchChangedThumbnails(characters) {
+  const asked = askedThumbnails;
+  askedThumbnails = new Map(characters.map((char) => [char.id, char]));
+  // Rated while the list was read: the list may not have it yet.
+  const rated = entityLists.takeRatedPeople();
+  for (const char of characters) {
+    const before = asked.get(char.id);
+    if (
+      before &&
+      !rated.has(char.id) &&
+      before.face_picture_id === char.face_picture_id &&
+      before.thumbnail_picture_id === char.thumbnail_picture_id
+    ) {
+      continue;
+    }
+    fetchCharacterThumbnail(char.id);
+  }
+}
+
+// Asked now, a rated person's thumbnail does not wait for the people list to say
+// whether the rating changed it.
+function fetchRatedThumbnails() {
+  for (const id of entityLists.takeRatedPeople()) {
+    if (askedThumbnails.has(id)) fetchCharacterThumbnail(id);
+  }
+}
+
+// A star given on a card or in the lightbox starts a refresh only after a pause,
+// so its thumbnails are asked for before that. Between two refreshes these early
+// requests stay within half the number of people, so that many quick stars do
+// not keep the server busy. The rest waits for the refresh.
+let askedEarly = 0;
+watch(
+  () => entityLists.ratedPeople,
+  ({ size }) => {
+    if (!size || askedEarly + size > askedThumbnails.size / 2) return;
+    askedEarly += size;
+    fetchRatedThumbnails();
+  },
+);
+
+let lastThumbnailRequest = 0;
 async function fetchCharacterThumbnail(characterId) {
+  const request = ++lastThumbnailRequest;
   try {
     // No cache-buster: a fresh `?cb=` per call re-downloaded every character
     // thumbnail on every sidebar refresh, against an already-expensive route
@@ -4081,26 +4129,38 @@ async function fetchCharacterThumbnail(characterId) {
     // request with a 304, so the browser revalidates every time but transfers
     // bytes only when the thumbnail actually changed. Re-adding a buster here
     // would defeat that (integration_architecture.md §9).
-    const { blob, etag } = await getCharacterThumbnail(characterId);
-    // A new URL draws the whole sidebar again, so a thumbnail that did not
-    // change keeps the one it has.
-    if (etag && etag === characterThumbnailEtags.get(characterId)) return;
-    setCharacterThumbnail(characterId, URL.createObjectURL(blob), etag);
+    const answer = await getCharacterThumbnail(characterId);
+    showCharacterThumbnail(characterId, request, answer);
   } catch (e) {
     console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
-    setCharacterThumbnail(characterId, null);
+    showCharacterThumbnail(characterId, request, null);
   }
 }
 
-// A thumbnail that changed gets a new object URL, and the blob behind the old
-// one stays in memory until that URL is revoked. The revoke waits for the next
-// render: until then the row, and the toolbar's similarity-sort avatar (a copy
-// through the sort store), still show it.
-const characterThumbnailEtags = new Map();
-function setCharacterThumbnail(characterId, url, etag) {
+// The request and the ETag of the thumbnail that each person's row shows.
+const shownThumbnails = new Map();
+function showCharacterThumbnail(characterId, request, answer) {
+  const shown = shownThumbnails.get(characterId);
+  if (request < shown?.request) return; // A later request answered first.
+  shownThumbnails.set(characterId, { request, etag: answer?.etag });
+  // The answer can be cut from another picture than the list named, because the
+  // choice changed in between. The next list is compared with the picture that
+  // is shown; after a failed request that is none, so it is asked for again.
+  const asked = askedThumbnails.get(characterId);
+  const pictureId = answer?.pictureId ?? null;
+  if (pictureId !== asked?.face_picture_id) {
+    askedThumbnails.set(characterId, { ...asked, face_picture_id: pictureId });
+  }
+  // A new URL draws the whole sidebar again, so a thumbnail that did not
+  // change keeps the one it has.
+  if (answer?.etag && answer.etag === shown?.etag) return;
+  // A thumbnail that changed gets a new object URL, and the blob behind the old
+  // one stays in memory until that URL is revoked. The revoke waits for the next
+  // render: until then the row, and the toolbar's similarity-sort avatar (a copy
+  // through the sort store), still show it.
   const previous = characterThumbnails.value[characterId];
-  characterThumbnailEtags.set(characterId, etag);
-  characterThumbnails.value[characterId] = url;
+  characterThumbnails.value[characterId] =
+    answer && URL.createObjectURL(answer.blob);
   if (previous) nextTick(() => URL.revokeObjectURL(previous));
 }
 

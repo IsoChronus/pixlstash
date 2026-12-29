@@ -10,6 +10,7 @@ import {
 import { setStackMemberPosition } from "../api/stacks";
 import { getPictureId } from "../utils/media.js";
 import { toggleScore } from "../utils/utils.js";
+import { useEntityListsStore } from "../stores/useEntityListsStore";
 import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
@@ -64,6 +65,7 @@ export function useGridScoring({
   gridLoadEpoch,
   buildPictureIdsQueryParams,
 }) {
+  const entityLists = useEntityListsStore();
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
   const noticeStore = useNoticeStore();
@@ -641,7 +643,8 @@ export function useGridScoring({
       scoresPayload[String(id)] = Number(score);
     }
 
-    await applyScores(scoresPayload);
+    const answer = await applyScores(scoresPayload);
+    entityLists.noteRatedPeople(answer?.character_ids ?? []);
 
     const scoreMap = new Map(
       entries.map(([id, score]) => [String(id), Number(score)]),

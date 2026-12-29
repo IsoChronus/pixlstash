@@ -47,7 +47,7 @@
 //     is attacker-controllable and is echo-matching only (integration
 //     _architecture.md §8.1).
 
-import { computed, onScopeDispose, ref } from "vue";
+import { computed, onScopeDispose, ref, shallowRef } from "vue";
 import { defineStore } from "pinia";
 import { listCharacters } from "../api/characters";
 import { listPictureSets } from "../api/pictureSets";
@@ -56,6 +56,10 @@ import { isReadOnly, onSessionReset, sessionContext } from "../utils/apiClient";
 
 /** The three lists this store owns. */
 export const ENTITY_KINDS = ["characters", "sets", "projects"];
+
+// The most people that a rating names to the sidebar. Asking for more thumbnails
+// at once would hold up the lists and the counts.
+const RATED_PEOPLE_AT_ONCE = 20;
 
 /**
  * kind → the api module function that reads the whole list.
@@ -105,6 +109,19 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   // during an in-flight read, that response may predate the mutation/event.
   // Remember one trailing read per kind so the final cache is authoritative.
   const trailingInvalidations = new Set();
+
+  // The people on the pictures just rated, until the sidebar takes them. A
+  // person's thumbnail is cut from their best-rated picture, so it may change.
+  // Too many are given out as none: the people list then names what changed.
+  const ratedPeople = shallowRef(new Set());
+  function noteRatedPeople(ids) {
+    ratedPeople.value = new Set([...ratedPeople.value, ...ids]);
+  }
+  function takeRatedPeople() {
+    const ids = ratedPeople.value;
+    ratedPeople.value = new Set();
+    return ids.size > RATED_PEOPLE_AT_ONCE ? new Set() : ids;
+  }
 
   // Bumped by reset(). A response tagged with a stale epoch is dropped instead
   // of being written into the cache - otherwise a list fetched under the
@@ -291,6 +308,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     fetchedAt.value = zeroed();
     pending.value = falsed();
     lastUsedSet.value = null;
+    ratedPeople.value = new Set();
   }
 
   // Logout / login / share-token entry / vault switch all funnel through the
@@ -305,6 +323,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     fetchedAt,
     pending,
     lastUsedSet,
+    ratedPeople,
     // getters
     characters,
     pictureSets,
@@ -315,6 +334,8 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     // actions
     refresh,
     invalidate,
+    noteRatedPeople,
+    takeRatedPeople,
     reset,
   };
 });

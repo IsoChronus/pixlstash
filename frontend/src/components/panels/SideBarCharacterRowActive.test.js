@@ -92,6 +92,7 @@ vi.mock("vue-router", async () => {
 
 import { isReadOnly, sessionContext } from "../../utils/apiClient";
 import { useSidebarRefresh } from "../../composables/useSidebarRefresh";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
@@ -602,6 +603,13 @@ describe("character thumbnail object URLs", () => {
   let watched;
   let failingIds;
   let etags;
+  // The picture the server cuts each person's thumbnail from, as the list row
+  // and the thumbnail answer name it. `people` null: rows that name none.
+  let people;
+  let cutFrom;
+  let asked;
+  let held;
+  let peopleRead;
   let originalCreate;
   let originalRevoke;
 
@@ -612,6 +620,11 @@ describe("character thumbnail object URLs", () => {
     watched = null;
     failingIds = new Set();
     etags = {};
+    people = null;
+    cutFrom = {};
+    asked = [];
+    held = null;
+    peopleRead = null;
     originalCreate = URL.createObjectURL;
     originalRevoke = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn((blob) => {
@@ -625,14 +638,21 @@ describe("character thumbnail object URLs", () => {
       if (watched?.html().includes(url)) revokedWhileShown.push(url);
     });
     apiGet.mockImplementation((url) => {
+      if (url === "/characters" && people) {
+        const answer = { data: people };
+        return peopleRead?.then(() => answer) ?? Promise.resolve(answer);
+      }
       const thumbnail = THUMBNAIL_PATH.exec(String(url ?? ""));
       if (!thumbnail) return Promise.resolve(respond(url));
       const id = Number(thumbnail[1]);
+      asked.push(id);
       if (failingIds.has(id)) return Promise.reject(new Error("test-no-face"));
-      return Promise.resolve({
+      const answer = {
         data: { person: id },
-        headers: { etag: etags[id] },
-      });
+        headers: { etag: etags[id], "x-face-picture-id": cutFrom[id] },
+      };
+      if (!held) return Promise.resolve(answer);
+      return new Promise((resolve) => held.push(() => resolve(answer)));
     });
   });
 
@@ -643,6 +663,28 @@ describe("character thumbnail object URLs", () => {
 
   const urlsFor = (person) =>
     created.filter((url) => url.startsWith(`blob:test-${person.id}-`));
+
+  /** The people list names these pictures, and so do the thumbnail answers. */
+  function nameFaces(...rows) {
+    people = rows.map(([person, face, pinned = null]) => ({
+      ...person,
+      face_picture_id: face,
+      thumbnail_picture_id: pinned,
+    }));
+    cutFrom = {};
+    for (const row of people) {
+      if (row.face_picture_id === null) failingIds.add(row.id);
+      else cutFrom[row.id] = String(row.face_picture_id);
+    }
+  }
+
+  /** Refresh the sidebar; the people it asked a thumbnail for. */
+  async function askedByRefresh(wrapper) {
+    asked = [];
+    wrapper.vm.refreshSidebar();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    return asked;
+  }
 
   const shownThumbnail = (wrapper, name) =>
     characterRow(wrapper, name)
@@ -694,6 +736,158 @@ describe("character thumbnail object URLs", () => {
     wrapper.vm.refreshSidebar();
     for (let i = 0; i < 5; i += 1) await flushPromises();
     expect(shownThumbnail(wrapper, GRACE.name)).toBe(urlsFor(GRACE)[1]);
+    wrapper.unmount();
+  });
+
+  it("asks for a face only when the list names another picture for it", async () => {
+    const edith = { ...GRACE, id: 12, name: "Edith" };
+    nameFaces([ADA, 11], [GRACE, 21]);
+    const wrapper = await mountSidebar();
+    expect(asked).toEqual([ADA.id, GRACE.id]);
+    expect(await askedByRefresh(wrapper)).toEqual([]);
+
+    nameFaces([ADA, 12], [GRACE, 21]);
+    expect(await askedByRefresh(wrapper)).toEqual([ADA.id]);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(urlsFor(GRACE)[0]);
+
+    // A pin can cut another face from the same picture.
+    nameFaces([ADA, 12], [GRACE, 21, 21]);
+    expect(await askedByRefresh(wrapper)).toEqual([GRACE.id]);
+
+    nameFaces([ADA, 12], [{ ...GRACE, name: "Hopper" }, 21, 21], [edith, 31]);
+    expect(await askedByRefresh(wrapper)).toEqual([edith.id]);
+    expect(shownThumbnail(wrapper, "Hopper")).toBe(urlsFor(GRACE)[1]);
+    expect(shownThumbnail(wrapper, edith.name)).toBe(urlsFor(edith)[0]);
+    wrapper.unmount();
+  });
+
+  it("asks again after a failure, and not for a person without a picture", async () => {
+    nameFaces([ADA, 11], [GRACE, null]);
+    failingIds.add(ADA.id);
+    const wrapper = await mountSidebar();
+    expect(await askedByRefresh(wrapper)).toEqual([ADA.id]);
+    failingIds.delete(ADA.id);
+    expect(await askedByRefresh(wrapper)).toEqual([ADA.id]);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[0]);
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(unknownPerson);
+    expect(await askedByRefresh(wrapper)).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("asks again when an answer is cut from another picture than the list names", async () => {
+    nameFaces([ADA, 11], [GRACE, 21]);
+    const wrapper = await mountSidebar();
+
+    // The best picture changes between the list and the answer, and back.
+    nameFaces([ADA, 12], [GRACE, 21]);
+    cutFrom[ADA.id] = "13";
+    expect(await askedByRefresh(wrapper)).toEqual([ADA.id]);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
+    cutFrom[ADA.id] = "12";
+    expect(await askedByRefresh(wrapper)).toEqual([ADA.id]);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[2]);
+    expect(await askedByRefresh(wrapper)).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("asks at once for the faces of the people just rated", async () => {
+    nameFaces([ADA, 11], [GRACE, 21]);
+    const wrapper = await mountSidebar();
+
+    // The new thumbnail shows while the people list is still being read.
+    nameFaces([ADA, 12], [GRACE, 21]);
+    let endPeopleRead;
+    peopleRead = new Promise((resolve) => {
+      endPeopleRead = resolve;
+    });
+    const notInTheList = 99;
+    useEntityListsStore().noteRatedPeople([ADA.id, notInTheList]);
+    asked = [];
+    wrapper.vm.refreshSidebar();
+    expect(asked).toEqual([ADA.id]);
+    await flushPromises();
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
+
+    // The list names the picture that is shown already.
+    endPeopleRead();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    expect(asked).toEqual([ADA.id]);
+    wrapper.unmount();
+  });
+
+  it("asks for the face of a person rated while the list was read", async () => {
+    nameFaces([ADA, 11], [GRACE, 21]);
+    const wrapper = await mountSidebar();
+    asked = [];
+    wrapper.vm.refreshSidebar();
+    // Too many of the people to ask for before the list is there.
+    useEntityListsStore().noteRatedPeople([ADA.id, GRACE.id]);
+    expect(asked).toEqual([]);
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    expect(asked).toEqual([ADA.id, GRACE.id]);
+    expect(await askedByRefresh(wrapper)).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("asks for the faces of rated people before the refresh, up to a limit", async () => {
+    const edith = { ...GRACE, id: 12, name: "Edith" };
+    const mary = { ...GRACE, id: 13, name: "Mary" };
+    nameFaces([ADA, 11], [GRACE, 21], [edith, 31], [mary, 41]);
+    const wrapper = await mountSidebar();
+    const lists = useEntityListsStore();
+    async function askedByRating(person) {
+      asked = [];
+      lists.noteRatedPeople([person.id]);
+      await flushPromises();
+      return asked;
+    }
+
+    nameFaces([ADA, 12], [GRACE, 21], [edith, 31], [mary, 41]);
+    expect(await askedByRating(ADA)).toEqual([ADA.id]);
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
+
+    // Two of four people are half, and the third waits for the refresh.
+    expect(await askedByRating(GRACE)).toEqual([GRACE.id]);
+    expect(await askedByRating(edith)).toEqual([]);
+    expect(await askedByRefresh(wrapper)).toEqual([edith.id]);
+    expect(await askedByRating(edith)).toEqual([edith.id]);
+    wrapper.unmount();
+  });
+
+  it("never replaces a face by the answer to an earlier request", async () => {
+    nameFaces([ADA, 11], [GRACE, 21]);
+    const wrapper = await mountSidebar();
+
+    held = [];
+    nameFaces([ADA, 12], [GRACE, 22]);
+    await askedByRefresh(wrapper);
+    nameFaces([ADA, 13], [GRACE, 23]);
+    await askedByRefresh(wrapper);
+    const [adaOld, graceOld, adaNew, graceNew] = held;
+    held = null;
+
+    // In order, each answer shows as it comes. Grace's come the wrong way round.
+    adaOld();
+    graceNew();
+    await flushPromises();
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[1]);
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(urlsFor(GRACE)[1]);
+    adaNew();
+    graceOld();
+    await flushPromises();
+    expect(shownThumbnail(wrapper, ADA.name)).toBe(urlsFor(ADA)[2]);
+    expect(shownThumbnail(wrapper, GRACE.name)).toBe(urlsFor(GRACE)[1]);
+    wrapper.unmount();
+  });
+
+  it("asks for the face of a new person who takes over a deleted one's id", async () => {
+    nameFaces([ADA, 11], [GRACE, 21]);
+    const wrapper = await mountSidebar();
+    nameFaces([ADA, 11]);
+    expect(await askedByRefresh(wrapper)).toEqual([]);
+    nameFaces([ADA, 11], [{ ...GRACE, name: "Edith" }, 21]);
+    expect(await askedByRefresh(wrapper)).toEqual([GRACE.id]);
     wrapper.unmount();
   });
 });
