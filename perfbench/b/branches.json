@@ -1,0 +1,202 @@
+{
+ "xsmart": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ },
+ "xpurge": {
+  "branch": "perf/scrapheap-purge-records-2",
+  "clone": "pa-purge2"
+ },
+ "xperson": {
+  "branch": "perf/person-edit-off-event-loop",
+  "clone": "pa-person"
+ },
+ "xfilter": {
+  "branch": "perf/filter-memory",
+  "clone": "pa-purge"
+ },
+ "xbinned": {
+  "branch": "perf/background-skips-scrapheap",
+  "clone": "pa-binned"
+ },
+ "xfacecheck": {
+  "branch": "perf/face-model-check",
+  "clone": "pa-binned"
+ },
+ "xclusters": {
+  "branch": "perf/face-clusters-reuse-2",
+  "clone": "pa-filter"
+ },
+ "xfacesearch": {
+  "branch": "perf/face-search-one-batch-2",
+  "clone": "pa-folders"
+ },
+ "xgzip": {
+  "branch": "perf/app-files-compressed-2",
+  "clone": "pa-filter"
+ },
+ "xwfopen": {
+  "branch": "perf/open-one-workflow",
+  "clone": "pa-wfopen2"
+ },
+ "xgrid": {
+  "branch": "perf/grid-list-walks",
+  "clone": "pa-grid"
+ },
+ "xundo": {
+  "branch": "perf/undo-large-change",
+  "clone": "pa-undo"
+ },
+ "xtemplates": {
+  "branch": "perf/template-list-reads",
+  "clone": "pa-smart"
+ },
+ "xwatch": {
+  "branch": "perf/watch-folder-passes",
+  "clone": "pa-clusters"
+ },
+ "xfacetime": {
+  "branch": "perf/face-search-one-batch-2",
+  "clone": "pa-folders"
+ },
+ "xredetect": {
+  "branch": "perf/detect-faces-again-memory",
+  "clone": "pa-wfopen"
+ },
+ "xfirstpage": {
+  "branch": "perf/grid-first-page",
+  "clone": "pa-grid"
+ },
+ "xtextsearch": {
+  "branch": "perf/text-search-scoring",
+  "clone": "pa-tsearch"
+ },
+ "xlayout": {
+  "branch": "perf/layout-move-reads",
+  "clone": "pa-undo"
+ },
+ "xpersonwhy": {
+  "branch": "perf/person-edit-off-event-loop",
+  "clone": "pa-person"
+ },
+ "xdrawnface": {
+  "branch": "perf/drawn-face-loading",
+  "clone": "pa-wfopen"
+ },
+ "xrating": {
+  "branch": "verify/rating-v4",
+  "clone": "pa-wfopen"
+ },
+ "xsizesort": {
+  "branch": "perf/sort-by-size",
+  "clone": "pa-binned"
+ },
+ "xtraining": {
+  "branch": "perf/training-list-and-dialog",
+  "clone": "pa-train"
+ },
+ "xgrid2": {
+  "branch": "perf/grid-list-walks-2",
+  "clone": "pa-gridx"
+ },
+ "xgrid2p": {
+  "branch": "perf/grid-list-walks-2",
+  "clone": "pa-gridx"
+ },
+ "xfolders": {
+  "branch": "perf/folder-tree",
+  "clone": "pa-ftree"
+ },
+ "xfacepeak": {
+  "branch": "perf/face-search-one-batch-2",
+  "clone": "pa-folders"
+ },
+ "xsmartidle": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ },
+ "xstartfiles": {
+  "branch": "perf/start-files-smaller",
+  "clone": "pa-grid"
+ },
+ "xgrid2_where": {
+  "branch": "fix/grid-first-sort-place",
+  "clone": "pa-gridx"
+ },
+ "xgridjump": {
+  "branch": "fix/grid-first-sort-place",
+  "clone": "pa-gridx"
+ },
+ "xsmartproj": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ },
+ "xclopen": {
+  "branch": "perf/face-clusters-reuse-2",
+  "clone": "pa-filter"
+ },
+ "xclopend": {
+  "branch": "perf/face-clusters-reuse-2",
+  "clone": "pa-filter"
+ },
+ "xsmartdel": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ },
+ "xsmartdel3": {
+  "branch": "tmp/smart-3a",
+  "clone": "pa-binned"
+ },
+ "xsmartlook": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ },
+ "xgridleave": {
+  "branch": "fix/grid-first-sort-place",
+  "clone": "pa-gridx"
+ },
+ "xtextmem": {
+  "branch": "perf/text-search-scoring",
+  "clone": "pa-tsearch"
+ },
+ "xreadwait": {
+  "branch": "perf/reads-while-writing",
+  "clone": "pa-folders"
+ },
+ "xgridscroll": {
+  "branch": "perf/grid-list-walks-2",
+  "clone": "pa-gridx"
+ },
+ "xclheap": {
+  "branch": "tmp/clusters-own",
+  "clone": "pa-filter"
+ },
+ "xlaylev": {
+  "branch": "perf/layout-move-reads",
+  "clone": "pa-undo"
+ },
+ "xclmaps": {
+  "branch": "tmp/clusters-own",
+  "clone": "pa-filter"
+ },
+ "xreadstall": {
+  "branch": "perf/reads-while-writing",
+  "clone": "pa-folders"
+ },
+ "xreadscan": {
+  "branch": "perf/reads-while-writing",
+  "clone": "pa-folders"
+ },
+ "xclpin": {
+  "branch": "tmp/clusters-own",
+  "clone": "pa-filter"
+ },
+ "xsetrm": {
+  "branch": "perf/set-removal-one-request",
+  "clone": "pa-setrm"
+ },
+ "xsmartstack": {
+  "branch": "perf/smart-set-refresh-2",
+  "clone": "pa-binned"
+ }
+}
