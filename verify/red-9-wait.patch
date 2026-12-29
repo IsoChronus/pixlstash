@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4065,7 +4065,6 @@
+   // Asked now, the thumbnail does not wait for the people list to say whether
+   // the rating changed it.
+   for (const id of entityLists.takeRatedPeople()) {
+-    if (askedThumbnails.has(id)) fetchCharacterThumbnail(id);
+   }
+   fetchCharacters();
+   fetchPictureSets();

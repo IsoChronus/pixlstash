@@ -1,0 +1,10 @@
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4130,7 +4130,6 @@
+   const asked = askedThumbnails.get(characterId);
+   const pictureId = answer?.pictureId ?? null;
+   if (pictureId !== asked?.face_picture_id) {
+-    askedThumbnails.set(characterId, { ...asked, face_picture_id: pictureId });
+   }
+   // A new URL draws the whole sidebar again, so a thumbnail that did not
+   // change keeps the one it has.

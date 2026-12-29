@@ -1,0 +1,10 @@
+--- a/frontend/src/stores/useEntityListsStore.js
++++ b/frontend/src/stores/useEntityListsStore.js
+@@ -308,7 +308,6 @@
+     fetchedAt.value = zeroed();
+     pending.value = falsed();
+     lastUsedSet.value = null;
+-    ratedPeople.clear();
+   }
+ 
+   // Logout / login / share-token entry / vault switch all funnel through the
