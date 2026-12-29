@@ -1,0 +1,915 @@
+diff --git a/frontend/src/components/io/TrainLoraDialog.vue b/frontend/src/components/io/TrainLoraDialog.vue
+index 1f38907a5..962659283 100644
+--- a/frontend/src/components/io/TrainLoraDialog.vue
++++ b/frontend/src/components/io/TrainLoraDialog.vue
+@@ -2107,7 +2107,7 @@ function goToSettings() {
+   width: 240px;
+ }
+ 
+-.tld-table tr:has(+ .tld-prompts-row) > :is(th, td) {
++.tld-table tr:has(+ .tld-prompts-row) > * {
+   border-bottom: 0;
+ }
+ 
+diff --git a/frontend/src/components/panels/TasksPanel.vue b/frontend/src/components/panels/TasksPanel.vue
+index a7dddeac2..340bdca0a 100644
+--- a/frontend/src/components/panels/TasksPanel.vue
++++ b/frontend/src/components/panels/TasksPanel.vue
+@@ -2424,7 +2424,7 @@ const tmSystemItems = computed(() => {
+   justify-items: end;
+ }
+ 
+-.tm-figure:has(> .tm-acts) > :is(.tm-fig-text, .tm-acts, .tm-caret) {
++.tm-figure:has(> .tm-acts) > * {
+   grid-area: 1 / 1;
+ }
+ 
+diff --git a/frontend/src/components/views/ImageGrid.css b/frontend/src/components/views/ImageGrid.css
+index 1427cb3ab..454f2ace8 100644
+--- a/frontend/src/components/views/ImageGrid.css
++++ b/frontend/src/components/views/ImageGrid.css
+@@ -620,7 +620,7 @@
+ .touch-select-mode .image-card:hover .thumbnail-top-right-badges > *,
+ /* A favourite's strip, drawn at rest, must also clear the corner for the ✓
+    that a touch-selection stamps at top-right. */
+-.touch-select-mode .image-card:has(.selection-overlay) .thumbnail-top-right-badges > .star-overlay {
++.touch-select-mode .image-card:has(.selection-overlay) .thumbnail-top-right-badges > * {
+   opacity: 0 !important;
+   pointer-events: none !important;
+ }
+diff --git a/frontend/src/components/views/ImageGrid.vue b/frontend/src/components/views/ImageGrid.vue
+index 3f796383e..fef43bffa 100644
+--- a/frontend/src/components/views/ImageGrid.vue
++++ b/frontend/src/components/views/ImageGrid.vue
+@@ -607,7 +607,7 @@
+         ></div>
+         <div
+           v-for="(img, idx) in gridImagesToRender"
+-          :key="cardKeys[idx]"
++          :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
+           :style="getJustifiedCardStyle(img, idx)"
+           :class="[
+             'image-card',
+@@ -634,6 +634,7 @@
+             },
+           ]"
+           :data-picture-id="img.id"
++          :ref="(element) => setImageCardRef(img.idx, element)"
+           :role="img.id && !isImageGhosted(img) ? 'row' : 'presentation'"
+           :tabindex="imageCardTabIndex(img)"
+           :aria-label="img.id ? imageCardAriaLabel(img) : undefined"
+@@ -931,7 +932,7 @@
+                 <!-- Face bounding box overlays: must be rendered after the image for correct stacking -->
+                 <template v-if="isThumbnailReady(img.id) && img.thumbnail">
+                   <button
+-                    v-for="overlay in getFaceBboxOverlays(img, idx)"
++                    v-for="overlay in getFaceBboxOverlays(img)"
+                     :key="
+                       overlay.faceId +
+                       '-' +
+@@ -982,7 +983,7 @@
+                 <!-- Object detection (segmentation) overlays -->
+                 <template v-if="isThumbnailReady(img.id) && img.thumbnail">
+                   <div
+-                    v-for="overlay in getDetectionBboxOverlays(img, idx)"
++                    v-for="overlay in getDetectionBboxOverlays(img)"
+                     :key="'det-' + overlay.detId + '-' + img.id"
+                     class="face-bbox-overlay"
+                     :style="overlay.style"
+@@ -1130,7 +1131,6 @@
+                    what a set dragged over the card would do. -->
+               <SetTabs
+                 :sets="cardSetTabs(img)"
+-                :card-idx="img.idx"
+                 :slot-set="
+                   setDropFor(img) && !setDropFor(img).refused
+                     ? setDropFor(img).drag
+@@ -1586,7 +1586,6 @@ import {
+   rowOfIndex,
+   JUSTIFIED_ROW_GAP,
+ } from "../../composables/useJustifiedLayout.js";
+-import { useMovedHover } from "../../composables/useMovedHover.js";
+ import { useMultiSelect } from "../../composables/useMultiSelect.js";
+ import { useGridDragDrop } from "../../composables/useGridDragDrop.js";
+ import { useStackOrdering } from "../../composables/useStackOrdering.js";
+@@ -2003,7 +2002,6 @@ const lastFetchedGridImages = ref([]);
+ // loading and stack composable)
+ const loadedRanges = ref([]);
+ let pendingRanges = [];
+-let thumbnailRequestsOut = 0;
+ 
+ // ============================================================
+ // PLUGIN / EXPORT STATE
+@@ -2109,8 +2107,8 @@ async function handleGenerateDescription({ model } = {}) {
+   const ids = selectedPictureIds();
+   if (!ids.length || !props.backendUrl) return;
+   try {
+-    // One request marks the whole selection; the rail and the lightbox read
+-    // each finished caption when descriptions_changed names it. No grid reload:
++    // One request marks the whole selection; each finished caption arrives
++    // over descriptions_changed and refreshes its own card. No grid reload:
+     // that is what blanked the grid (#1162).
+     await resetPicturesDescriptions(ids, model ? { model } : {});
+   } catch (err) {
+@@ -2977,18 +2975,12 @@ watch(
+   },
+ );
+ 
+-// Above this many pictures a descriptions_changed event refreshes no cards: it
+-// is a bulk reset or a folder's sidecar read-in. The rail and the lightbox
++// Above this many pictures a descriptions_changed event refreshes no cards.
++// Cards show no description, so a bulk reset or a folder's sidecar read-in
++// would only cost one metadata read per card. The rail and the lightbox
+ // re-read their own picture from the same event.
+ const MAX_DESCRIPTION_CARD_REFRESH = 50;
+ 
+-// These sorts print a value on the card that is worked out after the import,
+-// and only the card's own read brings it.
+-const CARD_READ_SORTS = /SMART_SCORE|TEXT_CONTENT|TAG_UNCERTAINTY/;
+-
+-// Pictures a descriptions_changed event named and the grid has not read again.
+-const captionedIds = new Set();
+-
+ watch(
+   () => wsStore.wsDescriptionUpdate,
+   (payload) => {
+@@ -3001,36 +2993,12 @@ watch(
+       : [];
+     if (!pictureIds.length) return;
+     if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
+-    for (const id of pictureIds) captionedIds.add(getPictureId(id));
+-    refreshCaptionedCards();
++    for (const id of pictureIds) {
++      refreshGridImage(id);
++    }
+   },
+ );
+ 
+-// Cards show no caption, but in an import it comes last, after the faces, the
+-// crop and the problem mark that no event names. The thumbnail request brings
+-// those: once for the named cards on screen, and later for the others.
+-function refreshCaptionedCards() {
+-  // A thumbnail answer still on its way can be older than the event, and would
+-  // mark its cards as loaded. Its end calls this again.
+-  if (!captionedIds.size || thumbnailRequestsOut) return;
+-  const readCards = CARD_READ_SORTS.test(sortStore.selectedSort);
+-  const onScreen = [];
+-  rawRows(allGridImages.value).forEach((row, idx) => {
+-    if (!captionedIds.delete(getPictureId(row?.id))) return;
+-    // A card that holds a caption is read too, so the old one does not stay.
+-    if (readCards || row.description !== undefined) {
+-      refreshGridImage(row.id);
+-      return;
+-    }
+-    invalidateThumbnailIndex(idx);
+-    if (idx >= renderStart.value && idx < renderEnd.value) onScreen.push(idx);
+-  });
+-  captionedIds.clear();
+-  if (onScreen.length) {
+-    fetchThumbnailsBatch(onScreen[0], onScreen.at(-1) + 1, { slots: onScreen });
+-  }
+-}
+-
+ watch(
+   () => wsStore.wsPluginProgress,
+   (wrapped) => {
+@@ -3231,9 +3199,12 @@ function getSquareCropImgStyle(img) {
+ // Helper to calculate face/detection bbox overlay style. Square-crop mode maps
+ // the bitmap-space bbox through the stored crop; otherwise it mirrors the
+ // object-fit:cover render (justified whole-bitmap, or the square-mode fallback).
+-function getFaceBboxStyle(bbox, idx, img, container, isSelected) {
++function getFaceBboxStyle(bbox, idx, img, el, isSelected) {
++  if (!el) return { display: "none" };
++  const container = el.parentElement;
+   if (!container) return { display: "none" };
+-  const { width: containerWidth, height: containerHeight } = container;
++  const containerWidth = container.clientWidth;
++  const containerHeight = container.clientHeight;
+   const naturalWidth = img.thumbnail_width || img.width || 1;
+   const naturalHeight = img.thumbnail_height || img.height || 1;
+   const cropParams = isSquareCropActive(img) ? squareCropParams(img) : null;
+@@ -3267,22 +3238,7 @@ function getFaceBboxStyle(bbox, idx, img, container, isSelected) {
+   };
+ }
+ 
+-// The size of the box a card's picture fills. A packed row knows it, so a card
+-// that stays when its row is packed again has its boxes right in the same
+-// render. Measured then, it would still have its old size.
+-function getThumbBoxSize(img, localIdx, el) {
+-  const geo = _justifiedItemGeometry(img, localIdx);
+-  if (geo) {
+-    return {
+-      width: geo.width,
+-      height: geo.cardHeight - justifiedInfoRowExtra.value,
+-    };
+-  }
+-  const box = el.parentElement;
+-  return box && { width: box.clientWidth, height: box.clientHeight };
+-}
+-
+-function getFaceBboxOverlays(img, localIdx) {
++function getFaceBboxOverlays(img) {
+   void faceOverlayRedrawKey.value; // depend on redraw key
+   void selectedFaceIds.value;
+   void thumbnailReadyMap[img.id];
+@@ -3297,7 +3253,6 @@ function getFaceBboxOverlays(img, localIdx) {
+   }
+   const el = thumbnailRefs[img.id];
+   if (!el) return [];
+-  const container = getThumbBoxSize(img, localIdx, el);
+   const firstFrameFaces = img.faces
+     .map((face, faceIdx) => ({ face, faceIdx }))
+     .filter((entry) => entry.face.frame_index === 0);
+@@ -3306,7 +3261,7 @@ function getFaceBboxOverlays(img, localIdx) {
+       entry.face.bbox,
+       colorIdx,
+       img,
+-      container,
++      el,
+       isFaceSelected(img.id, entry.faceIdx),
+     ),
+     faceIdx: entry.faceIdx,
+@@ -3318,7 +3273,7 @@ function getFaceBboxOverlays(img, localIdx) {
+ 
+ // Detection (object) bbox overlays - mirror getFaceBboxOverlays, but colour
+ // each box by its label so boxes sharing a label share a colour.
+-function getDetectionBboxOverlays(img, localIdx) {
++function getDetectionBboxOverlays(img) {
+   void faceOverlayRedrawKey.value; // depend on redraw key
+   void thumbnailReadyMap[img.id];
+   if (
+@@ -3332,7 +3287,6 @@ function getDetectionBboxOverlays(img, localIdx) {
+   }
+   const el = thumbnailRefs[img.id];
+   if (!el) return [];
+-  const container = getThumbBoxSize(img, localIdx, el);
+   const labelColorIndex = new Map();
+   const firstFrameDetections = img.detections
+     .map((det, detIdx) => ({ det, detIdx }))
+@@ -3344,7 +3298,7 @@ function getDetectionBboxOverlays(img, localIdx) {
+     }
+     const colorIdx = labelColorIndex.get(label);
+     return {
+-      style: getFaceBboxStyle(entry.det.bbox, colorIdx, img, container, false),
++      style: getFaceBboxStyle(entry.det.bbox, colorIdx, img, el, false),
+       detIdx: entry.detIdx,
+       detId: entry.det.id,
+       det: entry.det,
+@@ -3358,28 +3312,23 @@ function getDetectionBboxOverlays(img, localIdx) {
+ // ============================================================
+ // HOVER STATE + THUMBNAIL INFO DISPLAY ITEMS
+ // ============================================================
+-// The picture is what is kept, not its place: an opened stack moves the cards
+-// behind it while the pointer stands still.
+-const hoveredImageId = ref(null);
+-const hoveredImageIdx = computed(() => drawnIdxOf(hoveredImageId.value));
++const hoveredImageIdx = ref(null);
+ const hoveredStackId = ref(null);
+ 
+ function handleImageMouseEnter(img) {
+   // `inert` already blocks the event in supporting browsers; this is the
+-  // testable half of the same rule. `hoveredImageId` is what the digit-scoring
++  // testable half of the same rule. `hoveredImageIdx` is what the digit-scoring
+   // shortcut acts on when nothing is selected, so a ghost must never be hovered.
+   if (isImageGhosted(img)) return;
+-  hoveredImageId.value = img.id ?? null;
++  hoveredImageIdx.value = img.idx;
+   hoveredStackId.value = getPictureStackId(img) ?? null;
+ }
+ function handleImageMouseLeave(img) {
+-  if (hoveredImageId.value === img.id) hoveredImageId.value = null;
++  if (hoveredImageIdx.value === img.idx) hoveredImageIdx.value = null;
+   if (hoveredStackId.value && getPictureStackId(img) === hoveredStackId.value) {
+     hoveredStackId.value = null;
+   }
+ }
+-// A new order moves the cards while the pointer rests on one of them.
+-useMovedHover(gridContainer);
+ 
+ // Number of images before/after viewport to load thumbnails for
+ // Format date to ISO (YYYY-MM-DD HH:mm:ss)
+@@ -5829,7 +5778,7 @@ function moveSelectedStackMember(where) {
+ 
+ function openSelectedStack() {
+   const id = selectedImageIds.value[0];
+-  const img = rawRows(allGridImages.value).find(
++  const img = allGridImages.value.find(
+     (item) => item?.id != null && String(item.id) === String(id),
+   );
+   if (img && !isStackExpandedForImage(img)) void toggleStackExpand(img);
+@@ -7914,9 +7863,7 @@ async function refreshGridImage(imageId, options = {}) {
+   if (!imageId) return;
+   const dId = getPictureId(imageId);
+   const findCard = () =>
+-    rawRows(allGridImages.value).findIndex(
+-      (img) => getPictureId(img?.id) === dId,
+-    );
++    allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
+   const startIdx = findCard();
+   if (startIdx === -1) return;
+   const seq = ++cardRefreshSeq;
+@@ -7950,7 +7897,7 @@ async function refreshGridImage(imageId, options = {}) {
+         }
+       }
+     }
+-    const nextImages = rawRows(allGridImages.value);
++    const nextImages = allGridImages.value.slice();
+     nextImages[idx] = {
+       ...merged,
+       idx: current.idx ?? idx,
+@@ -7959,8 +7906,10 @@ async function refreshGridImage(imageId, options = {}) {
+     // The fetched row too, as a rating or heart given here does: expanding or
+     // collapsing stacks rebuilds the cards from it, and would put the value
+     // from before an undo back on the card.
+-    const rows = rawRows(lastFetchedGridImages.value);
+-    const rowIdx = rows.findIndex((img) => getPictureId(img?.id) === dId);
++    const rows = lastFetchedGridImages.value;
++    const rowIdx = Array.isArray(rows)
++      ? rows.findIndex((img) => getPictureId(img?.id) === dId)
++      : -1;
+     if (rowIdx !== -1) {
+       const row = rows[rowIdx];
+       const nextRow = { ...row };
+@@ -8305,7 +8254,7 @@ async function focusGridIfDropped(index) {
+     (grid?.contains(active) && active.classList.contains("image-card"));
+   if (!dropped) return;
+   const tile =
+-    (index != null && imageCardAt(index)) ||
++    (index != null && imageCardRefs.get(Number(index))) ||
+     grid?.querySelector('.image-card[tabindex="0"]');
+   tile?.focus({ preventScroll: true });
+ }
+@@ -9129,19 +9078,7 @@ const gridImagesToRender = computed(() => {
+   return filtered.slice(renderStart.value, renderEnd.value);
+ });
+ 
+-// One key per drawn card that stays with its picture, so a card whose place in
+-// the list shifts is kept and not built again. A picture can be drawn twice:
+-// its next cards add their count.
+-const cardKeys = computed(() => {
+-  const drawn = new Map();
+-  return gridImagesToRender.value.map((img) => {
+-    if (!img.id) return `placeholder-${img.idx}`;
+-    const count = (drawn.get(img.id) ?? 0) + 1;
+-    drawn.set(img.id, count);
+-    return count === 1 ? `img-${img.id}` : `img-${img.id}-${count}`;
+-  });
+-});
+-
++const imageCardRefs = new Map();
+ const firstFocusableRenderedIndex = computed(
+   () =>
+     gridImagesToRender.value.find(
+@@ -9149,15 +9086,11 @@ const firstFocusableRenderedIndex = computed(
+     )?.idx ?? -1,
+ );
+ 
+-/** The drawn card of the picture at `index` in the list, if there is one. */
+-function imageCardAt(index) {
+-  const place = gridImagesToRender.value.findIndex(
+-    (img) => img.idx === Number(index),
+-  );
+-  // The children, not a selector: that would walk every element in the cards.
+-  return [...(gridContainer.value?.children ?? [])].filter((element) =>
+-    element.classList.contains("image-card"),
+-  )[place];
++function setImageCardRef(index, element) {
++  const normalizedIndex = Number(index);
++  if (!Number.isFinite(normalizedIndex)) return;
++  if (element) imageCardRefs.set(normalizedIndex, element);
++  else imageCardRefs.delete(normalizedIndex);
+ }
+ 
+ function imageCardTabIndex(image) {
+@@ -9174,34 +9107,13 @@ function imageCardAriaLabel(image) {
+ 
+ async function focusGridCursor(index) {
+   await nextTick();
+-  imageCardAt(index)?.focus({ preventScroll: true });
++  imageCardRefs.get(Number(index))?.focus({ preventScroll: true });
+ }
+ 
+ function handleImageCardFocus(image) {
+-  if (!image?.id || isImageGhosted(image)) return;
+-  cursorIdx.value = image.idx;
+-  focusedImageId.value = image.id;
+-}
+-
+-/** The place in the list of a drawn picture, or null. */
+-function drawnIdxOf(id) {
+-  if (id === null) return null;
+-  return gridImagesToRender.value.find((img) => img.id === id)?.idx ?? null;
++  if (image?.id && !isImageGhosted(image)) cursorIdx.value = image.idx;
+ }
+ 
+-// A card keeps the focus when pictures before it come or go, so the cursor
+-// goes with it.
+-const focusedImageId = ref(null);
+-watch(
+-  () => drawnIdxOf(focusedImageId.value),
+-  (now, before) => {
+-    if (now === null || before === null || cursorIdx.value !== before) return;
+-    if (document.activeElement?.classList.contains("image-card")) {
+-      cursorIdx.value = now;
+-    }
+-  },
+-);
+-
+ // Batch fetch metadata (including thumbnail) for visible range
+ // ============================================================
+ // THUMBNAIL BATCH FETCH
+@@ -9220,10 +9132,6 @@ const THUMBNAIL_BATCH_FIELDS = [
+   "penalised_tags",
+ ];
+ 
+-/**
+- * Ask for the thumbnails of the slots from `start` up to `end`, or only for
+- * `meta.slots` between them.
+- */
+ async function fetchThumbnailsBatch(start, end, meta = {}) {
+   if (start === undefined || start === null) {
+     start = renderStart.value;
+@@ -9240,9 +9148,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+   if (!meta?.force && rangeCovers(loadedRanges.value, start, end)) {
+     return;
+   }
+-  const ranges = meta.slots?.map((slot) => [slot, slot + 1]) ?? [[start, end]];
+-  pendingRanges.push(...ranges);
+-  thumbnailRequestsOut += 1;
++  pendingRanges.push([start, end]);
+   // Fetch batch metadata for visible range
+   try {
+     let images = [];
+@@ -9252,14 +9158,12 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+     // doesn't know about expanded stack members; slicing it with absolute
+     // indices would overwrite expanded members with wrong images and leave
+     // placeholder thumbnails permanently broken.
+-    images =
+-      meta.slots?.map((slot) => allGridImages.value[slot]) ??
+-      allGridImages.value.slice(start, end);
++    images = allGridImages.value.slice(start, end);
+     // Prepare grid image objects
+     const gridImages = images.map((img, idx) => ({
+       ...img,
+       score: img.score ?? 0,
+-      idx: meta.slots?.[idx] ?? start + idx, // Ensure idx is global index
++      idx: start + idx, // Ensure idx is global index
+       thumbnail: img?.thumbnail ?? null,
+       faces: Array.isArray(img?.faces) ? img.faces : [],
+       detections: Array.isArray(img?.detections) ? img.detections : [],
+@@ -9286,8 +9190,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+         gridImg.thumbnail = appendShareToken(
+           rawUrl.startsWith("http") ? rawUrl : `${props.backendUrl}${rawUrl}`,
+         );
+-        allGridImages.value[gridImg.idx] = {
+-          ...allGridImages.value[gridImg.idx],
++        allGridImages.value[start + i] = {
++          ...allGridImages.value[start + i],
+           thumbnail: gridImg.thumbnail,
+         };
+       }
+@@ -9425,7 +9329,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+       if (img.id == null) {
+         continue;
+       }
+-      // Resolve the picture's CURRENT slot rather than trusting its old one.
++      // Resolve the picture's CURRENT slot rather than trusting start + i.
+       // gridImages was sliced out of allGridImages before the await above, and a
+       // smart-score reposition (repositionImageBySmartScore → _spliceAndReinsert)
+       // re-orders allGridImages *without* bumping thumbnailRequestEpoch, so the
+@@ -9435,7 +9339,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+       // leaving the just-tagged card with stale data (no problem indicator) and
+       // corrupting an unrelated card. The original index is still preferred when it
+       // holds the right picture, so the common no-movement case is unchanged.
+-      let targetIndex = img.idx;
++      let targetIndex = start + i;
+       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
+         const moved = movedIndexOf(img.id);
+         if (moved === undefined) {
+@@ -9466,7 +9370,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+     }
+     // Placeholders in the snapshot are filled by a later stream batch, which
+     // then asks for this range again; marking it loaded now would refuse that.
+-    if (everySlotHasPicture(gridImages)) loadedRanges.value.push(...ranges);
++    if (everySlotHasPicture(gridImages)) loadedRanges.value.push([start, end]);
+     if (overlayNeedsRedraw) {
+       triggerFaceOverlayRedraw();
+     }
+@@ -9474,11 +9378,8 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
+     console.error("[BATCH ERROR]", err);
+   } finally {
+     pendingRanges = pendingRanges.filter(
+-      ([rangeStart, rangeEnd]) =>
+-        !ranges.some(([from, to]) => rangeStart === from && rangeEnd === to),
++      ([rangeStart, rangeEnd]) => rangeStart !== start || rangeEnd !== end,
+     );
+-    thumbnailRequestsOut -= 1;
+-    refreshCaptionedCards();
+   }
+ }
+ 
+diff --git a/frontend/src/components/views/Lightbox.vue b/frontend/src/components/views/Lightbox.vue
+index 5b628693c..d05797bad 100644
+--- a/frontend/src/components/views/Lightbox.vue
++++ b/frontend/src/components/views/Lightbox.vue
+@@ -2320,7 +2320,7 @@ const lightboxStackReloadToken = ref(0);
+ // reconcile so the now-non-matching picture leaves the grid. The currently
+ // displayed card stays fresh independently: it lives in `image.value` and is
+ // updated by local edits / fetchLightboxMetadata, not by this snapshot.
+-const frozenAllImages = shallowRef(null);
++const frozenAllImages = ref(null);
+ // Pending id → the picture on screen when this gesture began, for Undo.
+ const pendingDeletes = ref(new Map());
+ const deletePreview = ref(null);
+@@ -2351,14 +2351,14 @@ function liveImages() {
+   const list = Array.isArray(allImages.value) ? allImages.value : [];
+   const ratings = liveRatings.value;
+   if (!ratings.size) return list;
+-  return rawRows(list).map((item) => {
++  return list.map((item) => {
+     const changed = ratings.get(String(item?.id));
+     return changed ? { ...item, ...changed } : item;
+   });
+ }
+ 
+ function captureFrozenAllImages() {
+-  frozenAllImages.value = rawRows(liveImages());
++  frozenAllImages.value = liveImages().slice();
+ }
+ 
+ const allImageById = computed(() => {
+@@ -2447,7 +2447,7 @@ function setLightboxImageById(nextId) {
+     // one, so re-capture it: the filmstrip and next/prev must agree with what
+     // is on screen. Without this the move is a silent no-op and the lightbox
+     // stays on the old picture.
+-    const live = rawRows(allImages.value).find(
++    const live = (Array.isArray(allImages.value) ? allImages.value : []).find(
+       (item) => item?.id != null && String(item.id) === nextIdKey,
+     );
+     if (live) {
+@@ -3613,7 +3613,7 @@ watch(
+       if (!open.value || image.value?.id == null) return false;
+       const key = String(image.value.id);
+       if (allImageById.value.has(key)) return true;
+-      return rawRows(allImages.value).some(
++      return (Array.isArray(allImages.value) ? allImages.value : []).some(
+         (item) => item?.id != null && String(item.id) === key,
+       );
+     },
+@@ -8857,7 +8857,7 @@ function handleDescriptionUpdate(imageId, newDescription) {
+     image.value = { ...image.value, description: newDescription };
+   }
+   if (Array.isArray(allImages.value)) {
+-    const idx = rawRows(allImages.value).findIndex(
++    const idx = allImages.value.findIndex(
+       (img) => img && String(img.id) === String(imageId),
+     );
+     if (idx !== -1) {
+diff --git a/frontend/src/components/widgets/SetTabs.vue b/frontend/src/components/widgets/SetTabs.vue
+index 0129670ea..4caa97e3a 100644
+--- a/frontend/src/components/widgets/SetTabs.vue
++++ b/frontend/src/components/widgets/SetTabs.vue
+@@ -141,8 +141,6 @@ const props = defineProps({
+   sets: { type: Array, default: () => [] },
+   /** A set being dragged onto the card (`activeSetDrag`), drawn dashed. */
+   slotSet: { type: Object, default: null },
+-  /** The card's place in the list: the shelf does not follow it to another. */
+-  cardIdx: { type: Number, default: null },
+ });
+ 
+ const emit = defineEmits(["open"]);
+@@ -171,7 +169,6 @@ const shelfStyle = ref({});
+ // Sets whose name ends in an ellipsis on the shelf: they get a tooltip.
+ const clipped = ref(new Set());
+ let openTimer = null;
+-let stopPlaceWatch = null;
+ 
+ const groupLabel = computed(
+   () => `In ${props.sets.length} ${props.sets.length === 1 ? "set" : "sets"}`,
+@@ -226,19 +223,8 @@ function place() {
+   );
+ }
+ 
+-// The shelf stands where the card was when the pointer came. Every card of the
+-// grid has these tabs, so only one that opens has the watcher.
+-function closeOnNewPlace() {
+-  stopPlaceWatch?.();
+-  stopPlaceWatch = watch(
+-    () => props.cardIdx,
+-    () => close(),
+-  );
+-}
+-
+ async function openShelf() {
+   clearTimeout(openTimer);
+-  closeOnNewPlace();
+   // A resting tab with keyboard focus is about to be hidden; its twin on the
+   // shelf takes the focus, so it does not fall to the page body.
+   const resting = [
+@@ -260,7 +246,6 @@ function shelfTabs() {
+ 
+ function scheduleOpen() {
+   clearTimeout(openTimer);
+-  closeOnNewPlace();
+   openTimer = setTimeout(openShelf, OPEN_DELAY_MS);
+ }
+ 
+@@ -269,7 +254,6 @@ function scheduleOpen() {
+ // fall to the page body. Not on a press elsewhere: that press takes focus.
+ function close({ restoreFocus = true } = {}) {
+   clearTimeout(openTimer);
+-  stopPlaceWatch?.();
+   const hadFocus =
+     restoreFocus && Boolean(shelf.value?.contains(document.activeElement));
+   open.value = false;
+diff --git a/frontend/src/composables/useMovedHover.js b/frontend/src/composables/useMovedHover.js
+deleted file mode 100644
+index 21f77ec08..000000000
+--- a/frontend/src/composables/useMovedHover.js
++++ /dev/null
+@@ -1,39 +0,0 @@
+-import { onBeforeUpdate, onUpdated } from "vue";
+-
+-const isUnderPointer = (el) => el.matches(":hover");
+-
+-/** The elements below `root` that the pointer is on, innermost first. */
+-function elementsUnderPointer(root) {
+-  const found = [];
+-  let el = root && isUnderPointer(root) ? root : null;
+-  while ((el = el && Array.from(el.children).find(isUnderPointer))) {
+-    found.unshift(el);
+-  }
+-  return found;
+-}
+-
+-/**
+- * Send the `mouseleave` that the browser leaves out when a list is reordered.
+- *
+- * To move a keyed card, Vue takes its element out of the page and puts it back
+- * somewhere else. The pointer is then no longer on the card, but no event says
+- * so: a tip that was about to open still opens, and a hovered video plays on.
+- * A card that lands under the pointer again does get its `mouseenter`.
+- *
+- * Call it in the component whose template holds the `v-for`.
+- *
+- * @param {import("vue").Ref<HTMLElement|null>} container - Holds the cards.
+- */
+-export function useMovedHover(container) {
+-  let under = null;
+-  onBeforeUpdate(() => {
+-    // The list can be drawn twice before `onUpdated` runs. The first drawing
+-    // may already have moved the card, so the first answer is the one to keep.
+-    under ??= elementsUnderPointer(container.value);
+-  });
+-  onUpdated(() => {
+-    const left = under.filter((el) => el.isConnected && !isUnderPointer(el));
+-    under = null;
+-    for (const el of left) el.dispatchEvent(new MouseEvent("mouseleave"));
+-  });
+-}
+diff --git a/frontend/src/composables/useSortMotion.js b/frontend/src/composables/useSortMotion.js
+index 34054506c..5b75f39f4 100644
+--- a/frontend/src/composables/useSortMotion.js
++++ b/frontend/src/composables/useSortMotion.js
+@@ -291,8 +291,8 @@ export function useSortMotion(scrollWrapper, gridContainer) {
+     layer.style.top = `${viewBox.top - box.top}px`;
+     layer.style.left = `${viewBox.left - box.left}px`;
+     for (const { el, at } of cards) {
+-      // Vue keeps the element when the picture is still drawn in the new order
+-      // but off screen, and drops it otherwise.
++      // Vue keeps the element when the picture has the same number in the new
++      // order but is off screen, and drops it otherwise.
+       const card = el.isConnected ? el.cloneNode(true) : el;
+       card.style.cssText = `position:absolute;left:${at.x}px;top:${at.y}px;width:${at.w}px;height:${at.h}px;margin:0`;
+       layer.append(card);
+diff --git a/frontend/src/composables/useStackOrdering.js b/frontend/src/composables/useStackOrdering.js
+index 073998cd3..a142fd377 100644
+--- a/frontend/src/composables/useStackOrdering.js
++++ b/frontend/src/composables/useStackOrdering.js
+@@ -1,4 +1,4 @@
+-import { ref, computed, watch } from "vue";
++import { ref, computed, toRaw, watch } from "vue";
+ import {
+   applyStackOrderToList,
+   buildStackLeaderMap,
+@@ -104,11 +104,13 @@ export function useStackOrdering(
+   // Stacked cards read this while they render. Reading each row through
+   // the reactive proxy made it depend on two things per picture, so on a large
+   // library a re-render after a size change spent tens of seconds re-checking
+-  // and re-running it (#3662). `rawRows` fires on any row replaced by index, as
+-  // every loaded thumbnail does. Rows are only ever replaced, never given a new
+-  // stack id in place, so nothing is missed.
++  // and re-running it (#3662). `map` tracks the array once, and fires on any
++  // row replaced by index; rows are read raw. Rows are only ever replaced, never
++  // given a new stack id in place, so nothing is missed.
+   const stackVisualOrderMap = computed(() => {
+-    const stackIds = rawRows(allGridImages.value).map(getPictureStackId);
++    const stackIds = (allGridImages.value ?? []).map((img) =>
++      getPictureStackId(toRaw(img)),
++    );
+     const cols = Math.max(1, gridStore.columns || 1);
+     const result = new Map();
+     let stackAppearanceIndex = 0;
+@@ -268,14 +270,14 @@ export function useStackOrdering(
+   // ── Expand/collapse helpers ───────────────────────────────────────────────
+   function getRenderedStackMemberIds(stackId) {
+     if (!stackId) return [];
+-    return rawRows(allGridImages.value)
++    return allGridImages.value
+       .filter((item) => getPictureStackId(item) === stackId && item?.id != null)
+       .map((item) => String(item.id));
+   }
+ 
+   function getLocalStackMembers(stackId, rows = lastFetchedGridImages.value) {
+     if (!stackId) return [];
+-    const source = rawRows(rows);
++    const source = Array.isArray(rows) ? rows : [];
+     if (!source.length) return [];
+     // An open stack is laid out in its own order, cover first, under any sort:
+     // the sort places the stack, the stack orders its members. That is the
+@@ -373,7 +375,7 @@ export function useStackOrdering(
+ 
+   function insertExpandedStackMembers(stackId, fallbackCount) {
+     if (!stackId) return 0;
+-    const items = rawRows(allGridImages.value);
++    const items = allGridImages.value.slice();
+     if (!items.length) return 0;
+     const headerIndex = items.findIndex(
+       (item) => getPictureStackId(item) === stackId,
+@@ -399,7 +401,7 @@ export function useStackOrdering(
+     );
+     if (filteredHeaderIndex === -1) return 0;
+     const existingById = new Map(
+-      items
++      allGridImages.value
+         .filter((img) => img && img.id != null)
+         .map((img) => [getPictureId(img.id), img]),
+     );
+@@ -468,7 +470,7 @@ export function useStackOrdering(
+ 
+   function removeExpandedStackMembers(stackId) {
+     if (!stackId) return;
+-    const items = rawRows(allGridImages.value);
++    const items = allGridImages.value.slice();
+     if (!items.length) return;
+     const headerIndex = items.findIndex(
+       (item) => getPictureStackId(item) === stackId,
+@@ -789,7 +791,7 @@ export function useStackOrdering(
+ 
+     const toLoad = [];
+     for (const stackId of expanded) {
+-      const headerIndex = rawRows(allGridImages.value).findIndex(
++      const headerIndex = allGridImages.value.findIndex(
+         (item) => getPictureStackId(item) === stackId,
+       );
+       if (headerIndex === -1) {
+@@ -863,7 +865,7 @@ export function useStackOrdering(
+     if (!pending.length) return;
+     for (const stackId of pending) {
+       if (!expandedStackIds.value.has(stackId)) continue;
+-      const headerIndex = rawRows(allGridImages.value).findIndex(
++      const headerIndex = allGridImages.value.findIndex(
+         (item) => getPictureStackId(item) === stackId,
+       );
+       if (headerIndex === -1) continue;
+@@ -886,9 +888,7 @@ export function useStackOrdering(
+   }
+ 
+   async function expandAllStacks() {
+-    const autoIds = collectExpandableStackIds(
+-      rawRows(lastFetchedGridImages.value),
+-    );
++    const autoIds = collectExpandableStackIds(lastFetchedGridImages.value);
+     expandedStackIds.value = new Set(autoIds);
+     rebuildGridImagesFromLastFetch();
+     await refreshExpandedStacksAfterFetch();
+@@ -900,7 +900,7 @@ export function useStackOrdering(
+    */
+   function closeAndDeselectHidden(close) {
+     const gridIds = () =>
+-      new Set(rawRows(allGridImages.value).map((img) => String(img?.id)));
++      new Set(allGridImages.value.map((img) => String(img?.id)));
+     const before = gridIds();
+     close();
+     const after = gridIds();
+@@ -1047,7 +1047,7 @@ export function useStackOrdering(
+ 
+   function buildStackReorderDragState(sourceId) {
+     if (!sourceId) return null;
+-    const source = rawRows(allGridImages.value).find(
++    const source = allGridImages.value.find(
+       (item) => item?.id != null && String(item.id) === String(sourceId),
+     );
+     if (!source) return null;
+@@ -1065,7 +1065,7 @@ export function useStackOrdering(
+   const gridImageById = computed(
+     () =>
+       new Map(
+-        rawRows(allGridImages.value)
++        allGridImages.value
+           .filter((item) => item?.id != null)
+           .map((item) => [String(item.id), item]),
+       ),
+@@ -1200,7 +1200,7 @@ export function useStackOrdering(
+   }
+ 
+   function applyStackOrderLocal(stackId, orderedIds) {
+-    const items = rawRows(allGridImages.value);
++    const items = allGridImages.value.slice();
+     const stackItems = items.filter(
+       (item) => getPictureStackId(item) === stackId && item?.id != null,
+     );
+@@ -1227,7 +1227,9 @@ export function useStackOrdering(
+     expandedStackMembers.value = nextMembers;
+ 
+     const nextFetched = applyStackOrderToList(
+-      rawRows(lastFetchedGridImages.value),
++      Array.isArray(lastFetchedGridImages.value)
++        ? lastFetchedGridImages.value.slice()
++        : [],
+       stackId,
+       orderedMembers,
+     );
+@@ -1316,7 +1318,7 @@ export function useStackOrdering(
+     const targetId = String(img.id);
+     if (sourceId === targetId) return;
+ 
+-    const stackItems = rawRows(allGridImages.value).filter(
++    const stackItems = allGridImages.value.filter(
+       (item) => getPictureStackId(item) === stackId && item?.id != null,
+     );
+     const currentIds = stackItems.map((item) => String(item.id));
+@@ -1348,7 +1350,7 @@ export function useStackOrdering(
+     const result = new Map();
+     if (!expandedStackIds.value.size) return result;
+     const byStack = new Map();
+-    for (const img of rawRows(allGridImages.value)) {
++    for (const img of allGridImages.value) {
+       const stackId = getPictureStackId(img);
+       if (!stackId || img?.id == null) continue;
+       if (!expandedStackIds.value.has(stackId)) continue;
+@@ -1399,7 +1401,7 @@ export function useStackOrdering(
+    * @returns {boolean} whether anything moved.
+    */
+   function moveStackMember(pictureId, where) {
+-    const img = rawRows(allGridImages.value).find(
++    const img = allGridImages.value.find(
+       (item) => item?.id != null && String(item.id) === String(pictureId),
+     );
+     const place = getOpenStackPlace(img);
+@@ -1479,7 +1481,7 @@ export function useStackOrdering(
+     let restacked = false;
+     try {
+       await keepViewAnchored(() => {
+-        lastFetchedGridImages.value = rawRows(lastFetchedGridImages.value).map(
++        lastFetchedGridImages.value = (lastFetchedGridImages.value || []).map(
+           (img) => {
+             const place = placeById.get(getPictureId(img?.id));
+             if (!place) return img;
+@@ -1501,7 +1503,7 @@ export function useStackOrdering(
+     }
+     const streaming =
+       imagesLoading.value ||
+-      rawRows(allGridImages.value).some((img) => img?.id == null);
++      (allGridImages.value || []).some((img) => img?.id == null);
+     const sort = String(sortStore.selectedSort || "").toUpperCase();
+     return (
+       folded === placeById.size &&
+@@ -1517,7 +1519,9 @@ export function useStackOrdering(
+       ? selectedImageIds.value
+       : [];
+     if (!ids.length) return;
+-    const gridImages = rawRows(allGridImages.value);
++    const gridImages = Array.isArray(allGridImages.value)
++      ? allGridImages.value
++      : [];
+     const gridIndexById = new Map(
+       gridImages.map((img, i) => [String(img?.id), i]),
+     );
+@@ -1555,7 +1559,7 @@ export function useStackOrdering(
+           if (!Array.isArray(idsToRemove) || !idsToRemove.length) return;
+           await removeStackMembers(stackId, idsToRemove);
+           const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
+-          allGridImages.value = rawRows(allGridImages.value).map((img) => {
++          allGridImages.value = allGridImages.value.map((img) => {
+             if (!img || !removed.has(getPictureId(img.id))) return img;
+             return {
+               ...img,
+@@ -1639,7 +1643,7 @@ export function useStackOrdering(
+     try {
+       await removeStackMembers(stackId, idsToRemove);
+       const removed = new Set(idsToRemove.map((id) => getPictureId(id)));
+-      allGridImages.value = rawRows(allGridImages.value).map((img) => {
++      allGridImages.value = allGridImages.value.map((img) => {
+         if (!img || !removed.has(getPictureId(img.id))) {
+           return img;
+         }
+@@ -1693,7 +1697,7 @@ export function useStackOrdering(
+     const source = Array.isArray(lastFetchedGridImages.value)
+       ? lastFetchedGridImages.value
+       : allGridImages.value;
+-    const images = rawRows(source);
++    const images = Array.isArray(source) ? source : [];
+     const imageById = new Map(
+       images
+         .filter((img) => img && img.id != null)
