@@ -775,3 +775,20 @@ def test_grouping_leaves_nothing_on_the_vectors():
     finally:
         tracemalloc.stop()
     assert left < 20 * len(faces)
+
+
+def test_grouping_many_faces_takes_no_large_block_from_the_c_library():
+    """The C library may keep a large block after it is freed, and the server then
+    stays larger by it. So the tables have pages of their own, which Python's trace
+    does not count, and no second copy of a table is made beside them."""
+    vectors = np.random.default_rng(12).standard_normal((2000, 512), np.float32)
+    ids, one_group = list(range(len(vectors))), np.ones(len(vectors), dtype=np.int32)
+    tracemalloc.start()
+    try:
+        units = face_clusters._unit(list(vectors))
+        ((cluster,), alone) = face_clusters._grouped(units, ids, one_group)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(cluster.members) == len(ids) and alone == []
+    assert peak < units.nbytes // 2

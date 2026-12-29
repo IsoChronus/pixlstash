@@ -37,11 +37,12 @@ and ``dataset_picker.pick_references`` (the training-set picker).
 
 from __future__ import annotations
 
+import mmap
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import Callable
+from typing import Callable, Iterator
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
@@ -75,6 +76,12 @@ _PERSON_CLUSTERS_LOCK = threading.Lock()
 # The cluster view keeps a person's groups from this many faces on. Fewer are
 # grouped in a few milliseconds, and their first answer would be slower for the key.
 _FEWEST_KEPT = 75
+
+# The fewest vectors of a table that are worked on at a time.
+_FEWEST_AT_ONCE = 64
+
+# A table of vectors has pages of its own from this many bytes on: 256 faces.
+_OWN_PAGES = 1 << 20
 
 # A sheet cuts into six panels sharing one source picture; four of a person's
 # pictures from one source is a sheet, not an edit or two.
@@ -110,20 +117,50 @@ def vector(features) -> np.ndarray | None:
     return arr
 
 
+def _table(rows: int, width: int) -> np.ndarray:
+    """An empty table of *rows* vectors.
+
+    A large one has pages of its own, which go back to the system with it. The C
+    library can keep a freed block of that size, and the server would stay larger
+    by it after one look at a person with many pictures.
+    """
+    size = rows * width * 8
+    if size < _OWN_PAGES:
+        return np.empty((rows, width))
+    return np.ndarray((rows, width), buffer=mmap.mmap(-1, size))
+
+
+def _parts(rows: np.ndarray) -> Iterator[np.ndarray]:
+    """*rows* as a few views of many rows each, so that what is worked out for all
+    of them never takes a second table."""
+    step = max(_FEWEST_AT_ONCE, len(rows) // 8)
+    for start in range(0, len(rows), step):
+        yield rows[start : start + step]
+
+
+def _scaled(rows: np.ndarray) -> np.ndarray:
+    """*rows*, each divided by its length in place."""
+    for part in _parts(rows):
+        part /= np.maximum(np.linalg.norm(part, axis=-1, keepdims=True), 1e-8)
+    return rows
+
+
 def _unit(vectors) -> np.ndarray:
-    listed = isinstance(vectors, list)
-    if listed:
-        # As one block. `np.asarray` gives up the interpreter lock for each vector
-        # of a list, and beside other Python work it can wait up to 5 ms for it again.
-        # Joined from views: an array whose bytes were read keeps a note on them for
-        # as long as it lives, and the faces live until the request ends.
-        block = np.frombuffer(
-            b"".join([vec[:] for vec in vectors]), vectors[0].dtype
-        ).astype(np.float64)
-        vectors = block.reshape(len(vectors), -1)
-    arr = np.asarray(vectors, dtype=np.float64)
-    lengths = np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-8)
-    return np.divide(arr, lengths, out=arr if listed else None)
+    if not isinstance(vectors, list):
+        arr = np.asarray(vectors, dtype=np.float64)
+        return arr / np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-8)
+    # In parts of many vectors each. `np.asarray` gives up the interpreter lock for
+    # each vector of a list, and beside other Python work it can wait up to 5 ms for
+    # it again.
+    # Joined from views: an array whose bytes were read keeps a note on them for as
+    # long as it lives, and the faces live until the request ends.
+    table = _table(len(vectors), len(vectors[0]))
+    done = 0
+    for part in _parts(table):
+        views = [vec[:] for vec in vectors[done : done + len(part)]]
+        part[:] = np.frombuffer(b"".join(views), views[0].dtype).reshape(part.shape)
+        done += len(part)
+    return _scaled(table)
 
 
 def centroid(vectors) -> np.ndarray:
@@ -186,29 +223,29 @@ def _grouped(
     units: np.ndarray, picture_ids: list[int], labels: np.ndarray
 ) -> tuple[list[Cluster], list[int]]:
     """:func:`cluster_faces`' answer from each face's group in *labels*."""
-    groups: dict[int, list[int]] = {}
-    for index, label in enumerate(labels.tolist()):
-        groups.setdefault(label, []).append(index)
+    # One table with the faces of each group next to each other, in place of a copy
+    # or two for each group.
+    order = labels.argsort(kind="stable")
+    table = units.take(order, axis=0, out=_table(*units.shape), mode="clip")
+    ids = [picture_ids[i] for i in order.tolist()]
+    ordered = labels[order]
+    starts = ((ordered[1:] != ordered[:-1]).nonzero()[0] + 1).tolist()
     clusters, unclustered = [], []
-    for indices in groups.values():
-        if len(indices) == 1:
-            unclustered.append(picture_ids[indices[0]])
+    for start, end in zip([0, *starts], [*starts, len(ids)], strict=True):
+        vecs, members = table[start:end], ids[start:end]
+        if len(members) == 1:
+            unclustered.append(members[0])
             continue
-        vecs = units[indices]
+        cohesion = _cohesion(vecs)
         # `centrality` and `centroid` of the vecs, sharing their steps. Two
         # faces are equally close to their centre but for the last bits, which
-        # then order them: the second `_unit` keeps those bits.
-        again = _unit(vecs)
-        centre = _unit(again.mean(axis=0))
-        members = sorted(
-            zip(
-                (picture_ids[i] for i in indices),
-                (again @ centre).tolist(),
-                strict=True,
-            ),
+        # then order them: scaling the unit vectors once more keeps those bits.
+        centre = _unit(_scaled(vecs).mean(axis=0))
+        ranked = sorted(
+            zip(members, (vecs @ centre).tolist(), strict=True),
             key=lambda m: (-m[1], m[0]),
         )
-        clusters.append(Cluster(members, _cohesion(vecs), centre))
+        clusters.append(Cluster(ranked, cohesion, centre))
     clusters.sort(key=lambda c: (-len(c.members), c.members[0][0]))
     return clusters, sorted(unclustered)
 
