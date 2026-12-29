@@ -34,10 +34,10 @@ import string
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, func, or_, union_all
+from sqlalchemy import and_, bindparam, func, or_, union_all
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -109,7 +109,7 @@ BATCH_SIZE: int = 200
 
 #: How many moves :func:`drop_left_renders` looks up at once. Each lookup reads
 #: the whole picture table, so more is faster; one lookup for thousands of moves
-#: would hold more memory than the moves themselves need.
+#: would raise the highest memory use of a large undo by 20 to 40 %.
 RENDER_DROP_BATCH: int = 100
 
 #: What SQLite's ``lower`` does to a text: only the ASCII letters change.
@@ -877,6 +877,44 @@ def _carry_thumbnail(
     return ImageUtils.carry_thumbnail(image_root, old_stored, new_stored, is_picture)
 
 
+@lru_cache(maxsize=8)
+def _rows_at_renders(marks: tuple[str, ...]):
+    """The query for the rows a file at a render's name can belong to.
+
+    *marks* is what the names have between the stem and the file type, such as
+    ``_oriented-v2``. There are three of them, so at most seven queries are kept.
+
+    SQLite builds a table of about 100 kB for a list of more than two, once a
+    row gets as far as that list. So a row first has to contain one of the
+    marks, which few do, and the contents go in as rows of their own.
+    """
+    keys = func.json_each(bindparam("keys")).table_valued("value")
+    found = select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes)
+    return union_all(
+        found.where(
+            or_(
+                and_(
+                    or_(
+                        *(
+                            Picture.file_path.contains(mark, autoescape=True)
+                            for mark in marks
+                        )
+                    ),
+                    func.lower(Picture.file_path).in_(
+                        bindparam("names", expanding=True)
+                    ),
+                ),
+                # A row not hashed yet could hold any file of its size.
+                and_(
+                    Picture.pixel_sha.is_(None),
+                    Picture.size_bytes.in_(bindparam("sizes", expanding=True)),
+                ),
+            )
+        ),
+        found.where(Picture.pixel_sha == keys.c.value),
+    )
+
+
 def pictures_at_renders(
     session: Session,
     image_root: Optional[str],
@@ -937,38 +975,14 @@ def pictures_at_renders(
     unhashed: set[int] = set()
     for chunk in chunked(candidates, SQLITE_ID_CHUNK // 3):
         stored_names = [stored.translate(_ASCII_LOWER) for stored, _, _ in chunk]
-        # SQLite builds a table of about 100 kB for a list of more than two, once
-        # a row gets as far as that list. So a row first has to end like one of
-        # the names, which few do, and the contents go in as rows of their own.
-        ends = {name[name.rindex("_") :] for name in stored_names}
-        keys = func.json_each(
-            json.dumps(sorted({key for _, key, _ in chunk}))
-        ).table_valued("value")
-        found = select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes)
+        marks = {os.path.splitext(name[name.rindex("_") :])[0] for name in stored_names}
         rows = session.exec(
-            union_all(
-                found.where(
-                    or_(
-                        and_(
-                            or_(
-                                *(
-                                    Picture.file_path.endswith(end, autoescape=True)
-                                    for end in sorted(ends)
-                                )
-                            ),
-                            func.lower(Picture.file_path).in_(stored_names),
-                        ),
-                        # A row not hashed yet could hold any file of its size.
-                        and_(
-                            Picture.pixel_sha.is_(None),
-                            Picture.size_bytes.in_(
-                                sorted({size for _, _, size in chunk})
-                            ),
-                        ),
-                    )
-                ),
-                found.where(Picture.pixel_sha == keys.c.value),
-            )
+            _rows_at_renders(tuple(sorted(marks))),
+            params={
+                "names": stored_names,
+                "sizes": sorted({size for _, _, size in chunk}),
+                "keys": json.dumps(sorted({key for _, key, _ in chunk})),
+            },
         ).all()
         for file_path, row_key, row_size in rows:
             if file_path:

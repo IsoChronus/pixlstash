@@ -3011,11 +3011,22 @@ def test_the_new_names_are_only_read_beside_a_render(library):
 
 def test_one_lookup_beside_many_renders_finds_every_kind_of_picture(library):
     """By name, by content, and by size while a row has no content hash. A row
-    is only held against the names if it ends like one, since SQLite sets up a
-    table of its own for that list."""
+    is only held against the names if it has the mark of a render, since SQLite
+    sets up a table of its own for that list. The marks are the same two for
+    renders of six file types."""
     session, root = library["session"], library["root"]
-    kinds = ("name", "content", "unsized", "unhashed", "render", "resized")
-    renders = {kind: f"flat/50%_{kind}{ORIENTED_CACHE_SUFFIX}.png" for kind in kinds}
+    kinds = {
+        "name": "png",
+        "content": "jpg",
+        "unsized": "webp",
+        "unhashed": "gif",
+        "render": "bmp",
+        "resized": "tiff",
+    }
+    renders = {
+        kind: f"flat/50%_{kind}{ORIENTED_CACHE_SUFFIX}.{file_type}"
+        for kind, file_type in kinds.items()
+    }
     renders["name"] = f"flat/50%_name{WATERMARK_CACHE_SUFFIX}.png"
     keys, sizes = {}, {}
     os.makedirs(os.path.join(root, "flat"))
@@ -3045,17 +3056,23 @@ def test_one_lookup_beside_many_renders_finds_every_kind_of_picture(library):
     connection.create_function(
         "lower", 1, lambda name: compared.append(name) or (name and name.lower())
     )
+    statements = []
+    connection.set_trace_callback(statements.append)
     try:
         found = engine.pictures_at_renders(
-            session, root, [f"flat/50%_{kind}.png" for kind in kinds]
+            session,
+            root,
+            [f"flat/50%_{kind}.{file_type}" for kind, file_type in kinds.items()],
         )
     finally:
+        connection.set_trace_callback(None)
         connection.create_function("lower", 1, None)
 
     assert found == {
         renders[kind] for kind in ("name", "content", "unsized", "unhashed")
     }
     assert compared == [renders["name"].upper()]
+    assert [statement.count(" LIKE ") for statement in statements] == [2]
 
 
 def test_a_plan_checks_a_destination_folder_once(library, monkeypatch):
@@ -3245,15 +3262,22 @@ def test_the_preview_counts_the_move_without_making_it(library):
     _settled(library)
     filed = _plant(library, "0001.png")
     _plant(library, "0002.png", filed=False)
+    sorted_in = _plant(library, "inbox/0003.png")
 
     preview = migration.preview_in_session(session, root)
 
     assert preview["layout"] == format_layout(DEFAULT_LAYOUT)
     # The fixture's picture is already in place and the unfiled one stays put.
-    assert preview["picture_count"] == 1
+    assert preview["picture_count"] == 2
+    # They leave two folders and go to one.
     assert preview["folder_count"] == 1
     assert preview["samples"] == [
-        {"picture_id": filed, "from": "0001.png", "to": "2024 Shoots/Mira/0001.png"}
+        {"picture_id": filed, "from": "0001.png", "to": "2024 Shoots/Mira/0001.png"},
+        {
+            "picture_id": sorted_in,
+            "from": "inbox/0003.png",
+            "to": "2024 Shoots/Mira/0003.png",
+        },
     ]
     assert preview["collision_count"] == 0
     assert preview["cross_volume_count"] == 0
