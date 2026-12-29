@@ -1,0 +1,21 @@
+diff --git a/frontend/src/composables/useSidebarRefresh.js b/frontend/src/composables/useSidebarRefresh.js
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -83,7 +83,7 @@
+     }
+     sidebarRefreshDebounceTimeout = setTimeout(() => {
+       sidebarRefreshDebounceTimeout = null;
+-      refreshSidebar({ changeNoted: true });
++      refreshSidebar({  });
+     }, SIDEBAR_REFRESH_DEBOUNCE_MS);
+   }
+ 
+@@ -98,7 +98,7 @@
+       const doFlash = sidebarRefreshPicturesFlash;
+       sidebarRefreshPicturesFlash = false;
+       refreshSidebar({
+-        changeNoted: true,
++        ,
+         ...(doFlash && { flashCounts: true }),
+       });
+     }, SIDEBAR_REFRESH_PICTURES_DEBOUNCE_MS);

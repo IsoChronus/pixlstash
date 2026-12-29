@@ -1,0 +1,12 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4063,7 +4063,7 @@
+   if (options?.flashCounts) {
+     flashCountsNextFetch.value = true;
+   }
+-  fetchCharacters({ changeNoted: options?.changeNoted });
++  fetchCharacters();
+   fetchPictureSets();
+   fetchProjects();
+   fetchSharedIds();

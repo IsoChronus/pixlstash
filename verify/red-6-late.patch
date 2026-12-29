@@ -1,0 +1,43 @@
+diff --git a/frontend/src/composables/useSidebarRefresh.js b/frontend/src/composables/useSidebarRefresh.js
+--- a/frontend/src/composables/useSidebarRefresh.js
++++ b/frontend/src/composables/useSidebarRefresh.js
+@@ -77,24 +77,24 @@
+   // Both debounced refreshes tell the sidebar about the change at once, so that
+   // whatever it asks for while they wait is not asked for again by them.
+   function refreshSidebarDebounced() {
+-    sidebarRef.value?.noteChange();
+     if (sidebarRefreshDebounceTimeout) {
+       clearTimeout(sidebarRefreshDebounceTimeout);
+     }
+     sidebarRefreshDebounceTimeout = setTimeout(() => {
+       sidebarRefreshDebounceTimeout = null;
++      sidebarRef.value?.noteChange();
+       refreshSidebar({ changeNoted: true });
+     }, SIDEBAR_REFRESH_DEBOUNCE_MS);
+   }
+ 
+   function refreshSidebarPicturesDebounced(flash) {
+-    sidebarRef.value?.noteChange();
+     if (flash) sidebarRefreshPicturesFlash = true;
+     if (sidebarRefreshPicturesDebounceTimeout) {
+       clearTimeout(sidebarRefreshPicturesDebounceTimeout);
+     }
+     sidebarRefreshPicturesDebounceTimeout = setTimeout(() => {
+       sidebarRefreshPicturesDebounceTimeout = null;
++      sidebarRef.value?.noteChange();
+       const doFlash = sidebarRefreshPicturesFlash;
+       sidebarRefreshPicturesFlash = false;
+       refreshSidebar({
+@@ -108,10 +108,12 @@
+     if (sidebarRefreshDebounceTimeout) {
+       clearTimeout(sidebarRefreshDebounceTimeout);
+       sidebarRefreshDebounceTimeout = null;
++      sidebarRef.value?.noteChange();
+     }
+     if (sidebarRefreshPicturesDebounceTimeout) {
+       clearTimeout(sidebarRefreshPicturesDebounceTimeout);
+       sidebarRefreshPicturesDebounceTimeout = null;
++      sidebarRef.value?.noteChange();
+     }
+   });
+ 
