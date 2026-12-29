@@ -997,6 +997,21 @@ describe("a location's pictures", () => {
     expect(api.deletePictures).not.toHaveBeenCalled();
   });
 
+  it("keeps the selection and says so when the pictures could not be taken out", async () => {
+    api.removePicturesFromSet.mockRejectedValue(new Error("server down"));
+    const error = vi.spyOn(useNoticeStore(), "error");
+    const wrapper = await mountAt("/studio?section=locations&open=location:30");
+    const name = OVERVIEW.locations.find((l) => l.id === 30).name;
+    await pic(wrapper, 31).trigger("click");
+    await pic(wrapper, 33).trigger("click", { ctrlKey: true });
+    await wrapper.find('[data-testid="studio-pics-bar"] [data-verb="remove"]').trigger("click");
+    await flushPromises();
+    expect(chosen(wrapper)).toEqual(["studio-pic-31", "studio-pic-33"]);
+    expect(error).toHaveBeenCalledWith(`Couldn't take 2 of the pictures out of ${name}.`, {
+      key: "studio-pics-remove",
+    });
+  });
+
   it("deletes the selected pictures from the pill, to the Scrapheap", async () => {
     api.deletePictures.mockResolvedValue({});
     const wrapper = await mountAt("/studio?section=locations&open=location:30");
