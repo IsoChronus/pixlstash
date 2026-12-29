@@ -37,7 +37,6 @@ and ``dataset_picker.pick_references`` (the training-set picker).
 
 from __future__ import annotations
 
-import hashlib
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
@@ -73,6 +72,9 @@ _PERSON_LABELS: dict[tuple, np.ndarray] = {}
 # groups an open grid is filtered on.
 _PERSON_CLUSTER_IDS: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
 _PERSON_CLUSTERS_LOCK = threading.Lock()
+# The cluster view keeps a person's groups from this many faces on. Fewer are
+# grouped in a few milliseconds, and their first answer would be slower for the key.
+_FEWEST_KEPT = 75
 
 # A sheet cuts into six panels sharing one source picture; four of a person's
 # pictures from one source is a sheet, not an edit or two.
@@ -109,8 +111,15 @@ def vector(features) -> np.ndarray | None:
 
 
 def _unit(vectors) -> np.ndarray:
+    listed = isinstance(vectors, list)
+    if listed:
+        # As one block. `np.asarray` gives up the interpreter lock for each vector
+        # of a list, and beside other Python work it can wait up to 5 ms for it again.
+        block = np.frombuffer(b"".join(vectors), vectors[0].dtype).astype(np.float64)
+        vectors = block.reshape(len(vectors), -1)
     arr = np.asarray(vectors, dtype=np.float64)
-    return arr / np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-8)
+    lengths = np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-8)
+    return np.divide(arr, lengths, out=arr if listed else None)
 
 
 def centroid(vectors) -> np.ndarray:
@@ -162,11 +171,15 @@ def cluster_faces(
         ``(clusters, unclustered)``: clusters of two or more, largest first,
         and the picture ids of the faces that matched no one.
     """
-    return _grouped(faces, _labels(faces, threshold))
+    picture_ids = [pid for pid, _ in faces]
+    if len(faces) < 2:
+        return [], picture_ids
+    units = _unit([vec for _, vec in faces])
+    return _grouped(units, picture_ids, _labels(units, picture_ids, threshold))
 
 
 def _grouped(
-    faces: list[tuple[int, np.ndarray]], labels: np.ndarray
+    units: np.ndarray, picture_ids: list[int], labels: np.ndarray
 ) -> tuple[list[Cluster], list[int]]:
     """:func:`cluster_faces`' answer from each face's group in *labels*."""
     groups: dict[int, list[int]] = {}
@@ -175,39 +188,37 @@ def _grouped(
     clusters, unclustered = [], []
     for indices in groups.values():
         if len(indices) == 1:
-            unclustered.append(faces[indices[0]][0])
+            unclustered.append(picture_ids[indices[0]])
             continue
-        units = _unit([faces[i][1] for i in indices])
-        # `centrality` and `centroid` of the units, sharing their steps. Two
+        vecs = units[indices]
+        # `centrality` and `centroid` of the vecs, sharing their steps. Two
         # faces are equally close to their centre but for the last bits, which
         # then order them: the second `_unit` keeps those bits.
-        again = _unit(units)
+        again = _unit(vecs)
         centre = _unit(again.mean(axis=0))
         members = sorted(
-            zip((faces[i][0] for i in indices), (again @ centre).tolist(), strict=True),
+            zip(
+                (picture_ids[i] for i in indices),
+                (again @ centre).tolist(),
+                strict=True,
+            ),
             key=lambda m: (-m[1], m[0]),
         )
-        clusters.append(Cluster(members, _cohesion(units), centre))
+        clusters.append(Cluster(members, _cohesion(vecs), centre))
     clusters.sort(key=lambda c: (-len(c.members), c.members[0][0]))
     return clusters, sorted(unclustered)
 
 
-def _labels(faces: list[tuple[int, np.ndarray]], threshold: float) -> np.ndarray:
+def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.ndarray:
     """Each face's group: average linkage cut at ``1 - threshold``, on a sample
     of ``_MOST_LINKED`` faces past that many (see :func:`cluster_faces`)."""
-    if len(faces) < 2:
-        return np.zeros(len(faces), dtype=np.int64)
-    vectors = [vec for _, vec in faces]
-    if len(faces) <= _MOST_LINKED:
-        return _linked(vectors, threshold)
+    if len(units) <= _MOST_LINKED:
+        return _linked(units, threshold)
     # Golden-ratio hashing spreads the sample over the person's pictures, and a
     # face added later moves at most one other face out of it.
-    keys = np.array([pid for pid, _ in faces], dtype=np.uint64)
-    keys *= np.uint64(0x9E3779B97F4A7C15)
+    keys = np.asarray(picture_ids, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
     sample = np.sort(np.argsort(keys, kind="stable")[:_MOST_LINKED])
-    linked = _linked([vectors[i] for i in sample], threshold)
-    _, sampled = np.unique(linked, return_inverse=True)
-    units = _unit(vectors)
+    _, sampled = np.unique(_linked(units[sample], threshold), return_inverse=True)
     # A face's mean likeness to a group's faces is its likeness to the mean of
     # their unit vectors: the measure two groups merge on.
     means = np.zeros((sampled.max() + 1, units.shape[1]))
@@ -231,41 +242,14 @@ def _labels(faces: list[tuple[int, np.ndarray]], threshold: float) -> np.ndarray
     return labels
 
 
-def _linked(vectors: list, threshold: float) -> np.ndarray:
-    # `linkage` copies the distances, the largest thing here. No one holds the
-    # unit vectors by then.
+def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
+    # Between unit vectors the squared distance is twice the cosine distance, and
+    # scipy works it out faster. Twice the cut gives the same groups.
     return fcluster(
-        linkage(_distances(_unit(vectors)), method="average"),
-        t=1.0 - threshold,
+        linkage(units, method="average", metric="sqeuclidean"),
+        t=2.0 * (1.0 - threshold),
         criterion="distance",
     )
-
-
-def _distances(units: np.ndarray) -> np.ndarray:
-    """The cosine distance of every two of the unit *units*, in the order of
-    scipy's ``pdist``, which compares one pair at a time and takes far longer."""
-    n, dims = units.shape
-    out = np.empty(n * (n - 1) // 2)
-    # OpenBLAS starts a thread per core for a larger product than rows by
-    # columns. On a busy computer that takes several times longer than pdist.
-    rows, wide = 16, 512
-    columns = max(1, 2**18 // (rows * dims))
-    alike = np.empty((rows, wide))
-    for top in range(0, n, rows):
-        some = units[top : top + rows]
-        for left in range(top, n, wide):
-            right = min(left + wide, n)
-            for at in range(left, right, columns):
-                to = min(at + columns, right)
-                part = alike[: len(some), at - left : to - left]
-                np.matmul(some, units[at:to].T, out=part)
-            for row in range(top, min(top + rows, right - 1)):
-                first = max(row + 1, left)
-                begin = row * n - row * (row + 1) // 2 + first - row - 1
-                line = alike[row - top, first - left : right - left]
-                np.subtract(1.0, line, out=out[begin : begin + len(line)])
-    # Rounding can put two equal faces a hair below zero.
-    return np.maximum(out, 0.0, out=out)
 
 
 def _cohesion(units: np.ndarray) -> float:
@@ -645,11 +629,12 @@ def reference_shares(
 
 def _groups_key(faces: list[PersonFace], threshold: float) -> tuple:
     """Everything the groups of *faces* are computed from."""
-    digest = hashlib.blake2b(digest_size=16)
+    # Not `hashlib`: from 2 KB on, a whole vector, it gives up the interpreter lock
+    # as `np.asarray` does in `_unit`, and it takes about four times as long.
+    digest = 0
     for face in faces:
-        digest.update(face.picture_id.to_bytes(8, "little"))
-        digest.update(face.vector)
-    return threshold, digest.digest()
+        digest = hash((digest, face.picture_id, hash(face.vector.tobytes())))
+    return threshold, digest
 
 
 def _kept(places: dict, key: tuple, make: Callable):
@@ -669,20 +654,29 @@ def _kept(places: dict, key: tuple, make: Callable):
     return kept
 
 
-def _small(numbers) -> np.ndarray:
+def _small(numbers: list[int]) -> np.ndarray:
     """*numbers*, none below zero, in the smallest type that holds them."""
     return np.array(numbers, np.min_scalar_type(max(numbers, default=0)))
 
 
 def person_clusters(
-    faces: list[PersonFace], threshold: float = SAME_PERSON
+    faces: list[PersonFace], threshold: float = SAME_PERSON, key: tuple | None = None
 ) -> tuple[list[Cluster], list[int]]:
-    """:func:`cluster_faces` of a person's *faces*. Which faces go together, what
-    costs, is kept for the next caller."""
-    pairs = [(face.picture_id, face.vector) for face in faces]
-    key = _groups_key(faces, threshold)
-    labels = _kept(_PERSON_LABELS, key, lambda: _small(_labels(pairs, threshold)))
-    return _grouped(pairs, labels)
+    """:func:`cluster_faces` of a person's *faces*. From ``_FEWEST_KEPT`` faces on,
+    the group of each face, the slow part, is kept for the next caller. *key* is
+    their :func:`_groups_key`, from a caller that has it."""
+    if len(faces) < _FEWEST_KEPT:
+        return cluster_faces(
+            [(face.picture_id, face.vector) for face in faces], threshold
+        )
+    picture_ids = [face.picture_id for face in faces]
+    units = _unit([face.vector for face in faces])
+    labels = _kept(
+        _PERSON_LABELS,
+        key or _groups_key(faces, threshold),
+        lambda: _small(_labels(units, picture_ids, threshold).tolist()),
+    )
+    return _grouped(units, picture_ids, labels)
 
 
 def person_cluster_ids(
@@ -695,14 +689,17 @@ def person_cluster_ids(
     if found is None:
         return None
     faces = found[0]
+    if len(faces) < 2:
+        return []
+    key = _groups_key(faces, threshold)
 
     def listed() -> tuple[np.ndarray, np.ndarray]:
-        members = [c.members for c in person_clusters(faces, threshold)[0]]
+        members = [c.members for c in person_clusters(faces, threshold, key)[0]]
         ids = [pid for group in members for pid, _ in group]
         return _small(ids), _small([len(group) for group in members])
 
     # The grid asks once for its count and again for every stream batch.
-    ids, sizes = _kept(_PERSON_CLUSTER_IDS, _groups_key(faces, threshold), listed)
+    ids, sizes = _kept(_PERSON_CLUSTER_IDS, key, listed)
     left = iter(ids.tolist())
     return [list(islice(left, size)) for size in sizes.tolist()]
 

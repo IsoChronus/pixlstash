@@ -1,5 +1,6 @@
 """Face clusters, on synthetic embeddings (no server)."""
 
+import hashlib
 import tracemalloc
 from types import SimpleNamespace
 
@@ -7,7 +8,7 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from scipy.spatial.distance import pdist
+from scipy.cluster.hierarchy import fcluster, linkage
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -80,13 +81,13 @@ def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
     faces += [(pid, rng.standard_normal(DIM)) for pid in range(1001, 1006)]
     exact_clusters, exact_unclustered = cluster_faces(faces)
     linked = []
-    real_linked = face_clusters._linked
+    real_linkage = face_clusters.linkage
 
-    def counted_linked(vectors, threshold):
-        linked.append(len(vectors))
-        return real_linked(vectors, threshold)
+    def counted_linkage(units, **kwargs):
+        linked.append(len(units))
+        return real_linkage(units, **kwargs)
 
-    monkeypatch.setattr(face_clusters, "_linked", counted_linked)
+    monkeypatch.setattr(face_clusters, "linkage", counted_linkage)
     monkeypatch.setattr(face_clusters, "_MOST_LINKED", 60, raising=False)
     clusters, unclustered = cluster_faces(faces)
     assert linked == [60]
@@ -96,18 +97,22 @@ def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
     ]
 
 
-@pytest.mark.parametrize("count", [2, 17, 200, 530])
-def test_distances_are_those_of_every_pair_and_never_below_zero(count):
-    """The linkage takes them in ``pdist``'s order. The same face twice is at
-    distance zero, which rounding must not turn negative."""
-    rng = np.random.default_rng(7)
-    vectors = rng.standard_normal((count, 512))
-    vectors[count // 2 :] = vectors[: count - count // 2]
-    units = face_clusters._unit(vectors)
-    distances = face_clusters._distances(units)
-    # A sum of 512 products, rounded in another order.
-    assert np.allclose(distances, pdist(units, "cosine"), rtol=0, atol=1e-13)
-    assert distances.min() >= 0
+@pytest.mark.parametrize("threshold", face_clusters.STRICTNESS.values())
+@pytest.mark.parametrize("count", [2, 3, 5, 120])
+def test_groups_are_those_of_the_cosine_distances(count, threshold):
+    """The linkage takes squared distances, twice the cosine ones, so its cut is
+    at twice the height."""
+    rng = np.random.default_rng(count)
+    looks = rng.standard_normal((4, 512))
+    vectors = looks[np.arange(count) % 4 // 2] + rng.standard_normal((count, 512))
+    vectors += rng.uniform(0, 0.9, (count, 1)) * rng.standard_normal((count, 512))
+    tree = linkage(vectors, method="average", metric="cosine")
+    groups = {}
+    for pid, label in enumerate(fcluster(tree, 1 - threshold, "distance")):
+        groups.setdefault(label, []).append(pid)
+    clusters, unclustered = cluster_faces(list(enumerate(vectors)), threshold)
+    found = [sorted(pid for pid, _ in c.members) for c in clusters]
+    assert sorted([*found, *([pid] for pid in unclustered)]) == sorted(groups.values())
 
 
 def test_equally_close_faces_come_in_the_order_of_their_exact_centrality():
@@ -420,6 +425,10 @@ def test_person_clusters_are_recomputed_when_a_face_changes(monkeypatch):
     )
     clusters = face_clusters.person_cluster_ids(None, 99)
     assert [sorted(c) for c in clusters] == [[3, 4, 5], [1, 2]]
+    # The last face, its embedding the same, is on another picture now.
+    faces[4] = face_clusters.PersonFace(6, faces[4].vector, None, None)
+    clusters = face_clusters.person_cluster_ids(None, 99)
+    assert [sorted(c) for c in clusters] == [[3, 4, 6], [1, 2]]
 
 
 def _features(vec):
@@ -491,6 +500,7 @@ def view(monkeypatch):
         return real_linked(vectors, threshold)
 
     monkeypatch.setattr(face_clusters, "_linked", counted_linked)
+    monkeypatch.setattr(face_clusters, "_FEWEST_KEPT", 2)
     monkeypatch.setattr(face_clusters, "_PERSON_LABELS", {})
     monkeypatch.setattr(face_clusters, "_PERSON_CLUSTER_IDS", {})
     return SimpleNamespace(engine=engine, vault=vault, get=get, grouped=grouped)
@@ -660,13 +670,81 @@ def test_two_requests_for_the_same_new_groups_take_one_place(view, monkeypatch):
 
     real_labels = face_clusters._labels
 
-    def grouped_meanwhile(faces, threshold):
+    def grouped_meanwhile(units, picture_ids, threshold):
         monkeypatch.setattr(face_clusters, "_labels", real_labels)
         face_clusters.person_cluster_ids(view.vault, 1, threshold)
-        return real_labels(faces, threshold)
+        return real_labels(units, picture_ids, threshold)
 
     monkeypatch.setattr(face_clusters, "_labels", grouped_meanwhile)
     view.get(threshold=0.6)
     assert len(view.grouped) == 5
     view.get(threshold=0.3)
     assert len(view.grouped) == 5
+
+
+@pytest.mark.parametrize("pids", [[], [5]])
+def test_fewer_than_two_faces_take_no_place(monkeypatch, pids):
+    monkeypatch.setattr(face_clusters, "_PERSON_CLUSTER_IDS", {})
+    faces = [face_clusters.PersonFace(pid, _person(), None, None) for pid in pids]
+    monkeypatch.setattr(face_clusters, "read_person", lambda *_: (faces, [], None))
+    assert face_clusters.person_clusters(faces) == ([], pids)
+    assert face_clusters.person_cluster_ids(None, 1) == []
+    assert not face_clusters._PERSON_CLUSTER_IDS
+
+
+def test_the_view_keeps_nothing_for_a_person_with_few_faces(monkeypatch):
+    """Making the key would only slow the first answer."""
+    monkeypatch.setattr(face_clusters, "_PERSON_LABELS", {})
+    look = _person()
+    faces = [
+        face_clusters.PersonFace(pid, vec, None, None)
+        for pid, vec in _faces_of(look, range(1, face_clusters._FEWEST_KEPT + 1))
+    ]
+    for kept, some in enumerate([faces[:-1], faces]):
+        clusters, unclustered = face_clusters.person_clusters(some)
+        assert [len(c.members) for c in clusters] == [len(some)]
+        assert unclustered == []
+        assert len(face_clusters._PERSON_LABELS) == kept
+
+
+def test_the_grids_first_page_reads_through_the_faces_once(view, monkeypatch):
+    keys = []
+    real_key = face_clusters._groups_key
+
+    def counted_key(faces, threshold):
+        keys.append(real_key(faces, threshold))
+        return keys[-1]
+
+    monkeypatch.setattr(face_clusters, "_groups_key", counted_key)
+    shown = face_clusters.person_cluster_ids(view.vault, 1)
+    assert len(keys) == 1
+    # The view finds what the grid kept.
+    assert _groups(view.get())[0] == [sorted(group) for group in shown]
+    assert view.grouped == [13]
+
+
+def test_no_face_is_read_in_a_step_of_its_own(monkeypatch):
+    """numpy gives up the interpreter lock for every vector of a list, and `hashlib`
+    for every vector: beside another thread that computes, such as a background
+    task, it can wait up to 5 ms each time to have it back."""
+    monkeypatch.setattr(face_clusters, "_PERSON_LABELS", {})
+    vectors = np.random.default_rng(3).standard_normal((100, 512), np.float32)
+    faces = [
+        face_clusters.PersonFace(pid, vec, None, None)
+        for pid, vec in enumerate(vectors)
+    ]
+    real_asarray = np.asarray
+
+    def asarray(values, *args, **kwargs):
+        assert not isinstance(values, list), "a list of vectors was given to numpy"
+        return real_asarray(values, *args, **kwargs)
+
+    def refused(*_args, **_kwargs):
+        pytest.fail("a vector was given to hashlib")
+
+    monkeypatch.setattr(np, "asarray", asarray)
+    for name in hashlib.algorithms_guaranteed | {"new"}:
+        monkeypatch.setattr(hashlib, name, refused)
+    first = face_clusters.person_clusters(faces)
+    assert len(face_clusters._PERSON_LABELS) == 1
+    assert face_clusters.person_clusters(faces) == first

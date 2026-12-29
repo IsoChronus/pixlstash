@@ -15430,11 +15430,16 @@ translates.
   matrix-vector product), the same member rows; 422 when the picture is not
   one of the person's faces. Nothing is stored. The groups come from
   `person_clusters`, which keeps the group label of each face for the four
-  clusterings used last in memory, keyed on the threshold and a digest of every
-  face's picture id and embedding: the linkage is over a second at 5k faces, and
-  a re-centre or going back to an earlier strictness asks for the same groups
-  again. Scores, centres and the clusters' order are worked out per call. Keeping
-  them would take megabytes for a few large people.
+  clusterings used last in memory, keyed on the threshold and a hash of every
+  face's picture id and embedding: the linkage grows with the square of the
+  faces, and a re-centre or going back to an earlier strictness asks for the same
+  groups again. A person with fewer than `_FEWEST_KEPT` faces is grouped on every
+  call, which is quick; making the key would slow the first one. Scores, centres
+  and the clusters' order are worked out per call. Keeping them would take
+  megabytes for a few large people. Task threads run in the server process, so
+  these steps are few calls over whole blocks: numpy gives up the interpreter
+  lock in every call over about 500 elements, `hashlib` from 2 KB on, and beside
+  a busy thread each such call can wait up to 5 ms to have it again.
 - **Seeded from picked pictures** (#2738). `seed=<picture id>`, repeated (at
   most `MAX_SEEDS` = 500), answers `seeded`: a `FaceCluster` whose members are
   every face of the person ranked by likeness to the centroid of the seeds'
