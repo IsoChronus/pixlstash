@@ -1,0 +1,20 @@
+diff --git a/pixlstash/services/stack_membership.py b/pixlstash/services/stack_membership.py
+index 15f0af397..82fcc222f 100644
+--- a/pixlstash/services/stack_membership.py
++++ b/pixlstash/services/stack_membership.py
+@@ -111,14 +111,7 @@ def expand_picture_ids_to_stacks(
+         # SQLite takes the index on ``deleted`` here and reads every picture
+         # outside the Scrapheap. The "+" keeps it off that index. Only when the
+         # ids are a large part of those pictures does that index cost less.
+-        if (
+-            len(ids) < _FEW_IDS
+-            or session.exec(
+-                select(Picture.id).where(live).offset(4 * len(ids)).limit(1)
+-            ).first()
+-            is not None
+-        ):
+-            live = literal_column("+picture.deleted").is_(False)
++        live = literal_column("+picture.deleted").is_(False)
+         members = members.where(live)
+     ids.update(session.exec(members).all())
+     return sorted(ids)

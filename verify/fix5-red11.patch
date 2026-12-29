@@ -1,0 +1,12 @@
+--- a/pixlstash/database.py
++++ b/pixlstash/database.py
+@@ -173,8 +173,7 @@
+     ]
+     hashes: dict[int, str] = {}
+     # One chunk is loaded and hashed at a time: its pictures are full rows.
+-    for start in range(0, len(ids), _HASH_ID_CHUNK):
+-        chunk = ids[start : start + _HASH_ID_CHUNK]
++    for chunk in (ids,):
+         pictures: dict[int, Picture] = {}
+         tags_by_pid: dict[int, list] = {}
+         faces_by_pid: dict[int, list] = {}

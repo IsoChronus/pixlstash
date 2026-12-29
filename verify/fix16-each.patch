@@ -1,0 +1,22 @@
+diff --git a/pixlstash/services/smart_sets.py b/pixlstash/services/smart_sets.py
+index 12e1d10aa..891113412 100644
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -482,7 +482,16 @@ def apply_members_in_session(
+     }
+     joining -= held.keys() | set(picture_set.smart.get("removed") or [])
+     if joining and project_ids:
+-        joining &= _in_projects(session, changed, project_ids)
++        from sqlalchemy import or_
++        from sqlalchemy.orm import aliased
++        mate = aliased(Picture)
++        joining &= set(session.exec(
++            select(Picture.id)
++            .join(mate, or_(mate.id == Picture.id, mate.stack_id == Picture.stack_id))
++            .join(PictureProjectMember, PictureProjectMember.picture_id == mate.id)
++            .where(Picture.id.in_(changed), mate.deleted.is_not(True),
++                   literal_column("+pictureprojectmember.project_id").in_(project_ids))
++        ).all())
+     joining = sorted(joining)
+     leaving = [pid for pid in leaving if pid in held and held[pid].smart_auto]
+     if not joining and not leaving:

@@ -1,0 +1,11 @@
+--- a/pixlstash/services/restore/resource_restore.py
++++ b/pixlstash/services/restore/resource_restore.py
+@@ -819,7 +819,7 @@
+         # The snapshot's set may be locked, and a lock waits for the set's
+         # running rule change.
+         is_set = resource_type == "picture_set"
+-        with set_change_lock(resource_id) if is_set else nullcontext():
++        with set_change_lock(resource_id) if False else nullcontext():
+             upserted, unshare = self._vault.db.run_task(
+                 _check_deps_and_upsert, priority=0
+             )

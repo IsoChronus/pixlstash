@@ -1,0 +1,11 @@
+--- a/pixlstash/routes/picture_sets.py
++++ b/pixlstash/routes/picture_sets.py
+@@ -1937,7 +1937,7 @@
+ 
+         # A lock waits for this set's running rule change, so the members it
+         # freezes are never half of one.
+-        with set_change_lock(id) if locked_param is True else nullcontext():
++        with set_change_lock(id) if False else nullcontext():
+             success, project_changed, locked_changed, locked_member_ids = (
+                 server.vault.db.run_task(
+                     update_set,

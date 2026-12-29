@@ -1,0 +1,23 @@
+diff --git a/pixlstash/utils/service/smart_set_refresher.py b/pixlstash/utils/service/smart_set_refresher.py
+index 69cef39c6..b19006339 100644
+--- a/pixlstash/utils/service/smart_set_refresher.py
++++ b/pixlstash/utils/service/smart_set_refresher.py
+@@ -198,8 +198,9 @@ def _refresh_smart_sets_locked(
+                     member_changes_in_session, set_id, ids, project_ids, WRITE_PORTION
+                 )
+                 with set_change_lock(set_id):
++                    done = []
+                     for join, leave, as_range in portions:
+-                        changed_this_pass += vault.db.run_task(
++                        done += vault.db.run_task(
+                             apply_members_in_session,
+                             set_id,
+                             join,
+@@ -208,6 +209,7 @@ def _refresh_smart_sets_locked(
+                             as_range,
+                             priority=DBPriority.IMMEDIATE,
+                         )
++                changed_this_pass += done
+                 up_to_date.add(set_id)
+                 _refused.pop(refusal_key, None)
+             except HTTPException as exc:

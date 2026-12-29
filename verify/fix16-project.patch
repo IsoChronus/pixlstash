@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/smart_sets.py b/pixlstash/services/smart_sets.py
+index 12e1d10aa..395ce09f1 100644
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -402,7 +402,7 @@ def _in_projects(session: Session, picture_ids, project_ids: list[int]) -> set[i
+     )
+     # The "+" keeps SQLite off the index on ``project_id``: it would read every
+     # picture of the projects, where only these pictures and their stacks count.
+-    in_projects = literal_column("+pictureprojectmember.project_id").in_(project_ids)
++    in_projects = PictureProjectMember.project_id.in_(project_ids)
+     found = stacks.keys() & set(
+         session.exec(
+             select(PictureProjectMember.picture_id).where(

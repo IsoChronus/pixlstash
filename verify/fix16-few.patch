@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/stack_membership.py b/pixlstash/services/stack_membership.py
+index 15f0af397..7bd4582a5 100644
+--- a/pixlstash/services/stack_membership.py
++++ b/pixlstash/services/stack_membership.py
+@@ -118,7 +118,7 @@ def expand_picture_ids_to_stacks(
+             ).first()
+             is not None
+         ):
+-            live = literal_column("+picture.deleted").is_(False)
++            pass
+         members = members.where(live)
+     ids.update(session.exec(members).all())
+     return sorted(ids)

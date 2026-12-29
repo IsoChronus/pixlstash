@@ -1,0 +1,13 @@
+diff --git a/pixlstash/utils/service/smart_set_refresher.py b/pixlstash/utils/service/smart_set_refresher.py
+index 69cef39c6..2293721b5 100644
+--- a/pixlstash/utils/service/smart_set_refresher.py
++++ b/pixlstash/utils/service/smart_set_refresher.py
+@@ -197,7 +197,7 @@ def _refresh_smart_sets_locked(
+                 portions = vault.db.run_immediate_read_task(
+                     member_changes_in_session, set_id, ids, project_ids, WRITE_PORTION
+                 )
+-                with set_change_lock(set_id):
++                if True:
+                     for join, leave, as_range in portions:
+                         changed_this_pass += vault.db.run_task(
+                             apply_members_in_session,
