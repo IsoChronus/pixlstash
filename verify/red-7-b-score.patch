@@ -1,0 +1,11 @@
+diff --git a/pixlstash/routes/characters.py b/pixlstash/routes/characters.py
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -222,7 +222,6 @@
+ #: its low :data:`_RANK_PICTURE_ID_BITS` bits are the id of that picture.
+ _FACE_PICTURE_RANK = (
+     Picture.id
+-    + func.coalesce(Picture.score + 1, 0) * (1 << _RANK_PICTURE_ID_BITS)
+     + case((Picture.is_video, 0), else_=_RANK_STILL)
+ )
+ 

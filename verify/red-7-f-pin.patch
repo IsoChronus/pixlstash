@@ -1,0 +1,13 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4082,8 +4082,7 @@
+     const before = asked.get(char.id);
+     if (
+       before &&
+-      before.face_picture_id === char.face_picture_id &&
+-      before.thumbnail_picture_id === char.thumbnail_picture_id
++      before.face_picture_id === char.face_picture_id
+     ) {
+       continue;
+     }

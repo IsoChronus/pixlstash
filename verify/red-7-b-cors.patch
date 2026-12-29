@@ -1,0 +1,11 @@
+diff --git a/pixlstash/server.py b/pixlstash/server.py
+--- a/pixlstash/server.py
++++ b/pixlstash/server.py
+@@ -991,7 +991,6 @@
+             # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads,
+             # and the picture a person's face came from, which the sidebar reads.
+             expose_headers=[
+-                "X-Face-Picture-Id",
+                 "X-Skin-Detail-Drawn",
+                 "X-Skin-Detail-Skipped",
+                 "X-Skin-Detail-Applied",

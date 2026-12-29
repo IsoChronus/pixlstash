@@ -1,0 +1,12 @@
+diff --git a/frontend/src/api/characters.js b/frontend/src/api/characters.js
+--- a/frontend/src/api/characters.js
++++ b/frontend/src/api/characters.js
+@@ -189,7 +189,7 @@
+   return {
+     blob: data,
+     etag: headers?.etag,
+-    pictureId: Number(headers?.["x-face-picture-id"]),
++    pictureId: undefined,
+   };
+ }
+ 

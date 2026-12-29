@@ -1,0 +1,12 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4119,7 +4119,7 @@
+   // A failed request, or an answer cut from another picture than the list named
+   // (the choice changed in between): the next refresh asks again.
+   const listed = askedThumbnails.get(characterId)?.face_picture_id;
+-  if ((answer?.pictureId ?? null) !== listed) {
++  if (answer?.pictureId !== listed) {
+     askedThumbnails.delete(characterId);
+   }
+   // A new URL draws the whole sidebar again, so a thumbnail that did not

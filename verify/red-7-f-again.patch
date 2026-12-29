@@ -1,0 +1,11 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4120,7 +4120,6 @@
+   // (the choice changed in between): the next refresh asks again.
+   const listed = askedThumbnails.get(characterId)?.face_picture_id;
+   if ((answer?.pictureId ?? null) !== listed) {
+-    askedThumbnails.delete(characterId);
+   }
+   // A new URL draws the whole sidebar again, so a thumbnail that did not
+   // change keeps the one it has.

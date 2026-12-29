@@ -1,0 +1,12 @@
+diff --git a/pixlstash/routes/characters.py b/pixlstash/routes/characters.py
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -727,7 +727,7 @@
+             select(
+                 Face.character_id,
+                 func.count(func.distinct(Face.picture_id)),
+-                func.count(func.distinct(case((in_own_project, Face.picture_id)))),
++                func.count(func.distinct(Face.picture_id)),
+                 func.max(_FACE_PICTURE_RANK_WITH_PIN),
+             )
+             .select_from(Face)

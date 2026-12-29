@@ -1,0 +1,11 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4114,7 +4114,6 @@
+ const shownThumbnails = new Map();
+ function showCharacterThumbnail(characterId, request, answer) {
+   const shown = shownThumbnails.get(characterId);
+-  if (request < shown?.request) return; // A later request answered first.
+   shownThumbnails.set(characterId, { request, etag: answer?.etag });
+   // A failed request, or an answer cut from another picture than the list named
+   // (the choice changed in between): the next refresh asks again.

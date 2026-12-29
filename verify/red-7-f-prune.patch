@@ -1,0 +1,15 @@
+diff --git a/frontend/src/components/panels/SideBar.vue b/frontend/src/components/panels/SideBar.vue
+--- a/frontend/src/components/panels/SideBar.vue
++++ b/frontend/src/components/panels/SideBar.vue
+@@ -4077,7 +4077,10 @@
+ let askedThumbnails = new Map();
+ function fetchChangedThumbnails(characters) {
+   const asked = askedThumbnails;
+-  askedThumbnails = new Map(characters.map((char) => [char.id, char]));
++  askedThumbnails = new Map([
++    ...asked,
++    ...characters.map((char) => [char.id, char]),
++  ]);
+   for (const char of characters) {
+     const before = asked.get(char.id);
+     if (

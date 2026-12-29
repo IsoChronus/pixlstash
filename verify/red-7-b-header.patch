@@ -1,0 +1,11 @@
+diff --git a/pixlstash/routes/characters.py b/pixlstash/routes/characters.py
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -1600,7 +1600,6 @@
+                 response = conditional_file_response(
+                     request, cache_path, media_type="image/webp"
+                 )
+-                response.headers["X-Face-Picture-Id"] = str(best_picture["picture_id"])
+                 return response
+ 
+             if os.path.exists(cache_path) and os.path.exists(meta_path):

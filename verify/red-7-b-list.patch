@@ -1,0 +1,12 @@
+diff --git a/pixlstash/routes/characters.py b/pixlstash/routes/characters.py
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -228,7 +228,7 @@
+ 
+ #: The same for a query that also reads the person: the pinned picture, if there
+ #: is one, comes before every other.
+-_FACE_PICTURE_RANK_WITH_PIN = _FACE_PICTURE_RANK + case(
++_FACE_PICTURE_RANK_WITH_PIN = Picture.id + case(
+     (Picture.id == Character.thumbnail_picture_id, _RANK_PINNED), else_=0
+ )
+ 

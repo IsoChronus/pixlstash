@@ -1,0 +1,12 @@
+diff --git a/pixlstash/routes/characters.py b/pixlstash/routes/characters.py
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -740,7 +740,7 @@
+         for char_id, count, project_count, face_rank in rows:
+             counts[int(char_id)] = (
+                 int(count),
+-                int(project_count) if counts_projects else None,
++                int(project_count),
+                 int(face_rank) & ((1 << _RANK_PICTURE_ID_BITS) - 1),
+             )
+         return counts

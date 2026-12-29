@@ -1,0 +1,12 @@
+diff --git a/pixlstash/routes/characters.py b/pixlstash/routes/characters.py
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -717,7 +717,7 @@
+             if others:
+                 in_own_project = case(
+                     *((Face.character_id.in_(ids), test) for ids, test in others),
+-                    else_=in_own_project,
++                    else_=false(),
+                 )
+ 
+         conditions = [Face.character_id.in_(char_ids), Picture.deleted.is_(False)]

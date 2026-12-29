@@ -1,0 +1,12 @@
+diff --git a/pixlstash/routes/characters.py b/pixlstash/routes/characters.py
+--- a/pixlstash/routes/characters.py
++++ b/pixlstash/routes/characters.py
+@@ -720,7 +720,7 @@
+                     else_=in_own_project,
+                 )
+ 
+-        conditions = [Face.character_id.in_(char_ids), Picture.deleted.is_(False)]
++        conditions = [Face.character_id.in_(char_ids)]
+         if scope_clause is not None:
+             conditions.append(scope_clause)
+         rows = session.exec(
