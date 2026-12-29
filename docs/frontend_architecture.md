@@ -803,7 +803,7 @@ Drag-to-assign:
   `.app-viewport` (#3664), since the photo frame clips: it slides out right
   from the resting tabs, flips left past `.grid-scroll-wrapper`'s edge, follows
   scroll and closes when its card leaves the grid. `bulkAddPicturesToSet` and
-  `removePictureFromSet` announce each change (`onSetMembershipChange`), and the
+  `removePicturesFromSet` announce each change (`onSetMembershipChange`), and the
   grid patches its rows' `set_ids` from that at once. Any other change to a
   picture's sets (an undo or redo, another window, a smart set's refresh)
   arrives as a `pictures_changed` event with `fields: ["set_ids"]`, and
@@ -4341,7 +4341,7 @@ The single most-imported utility. Exports:
 |--------|------|-------------|
 | `apiClient` | Axios instance | Pre-configured with `baseURL`, 60 s timeout, `withCredentials: true`. Request interceptor rewrites relative paths to `${API_PREFIX}/*`, injects `?token=` for share sessions, and adds the `X-Client-Id` header on mutating (`POST`/`PUT`/`PATCH`/`DELETE`) same-origin requests. Response interceptor triggers `logout()` on 401. |
 | `setRequestClientId(id)` | function | Stores the per-tab client id in module scope (capped at 200 chars) so the request interceptor can attach `X-Client-Id` without a Pinia lookup. Called by `useWsStore` at init. |
-| `newOperationBatchId()` | function | Mints a `cli-…` correlation id for **one user gesture that fans out over several requests**. Unlike `X-Client-Id` it is per-call, not interceptor-injected: the handler passes `{ batchId }` down to every api call of the gesture, which sends it as `X-Operation-Batch-Id`. The backend records it as the operations' `batch_id`, so the gesture is one history step, one receipt (with its `+N`) and one `Ctrl+Z` (`backend_architecture.md` §21.2). The `cli-` namespace is load-bearing — the server mints `srv-` and rejects anything else from a client. Used by the selection gestures in `useSelectionTags` (`removeTagFromAll`, `addTagToRemaining`, `addTagsToAll`, `confirmPredictionOnAll`); `removeTagFromAll` is one `bulk_remove` request, and removing several chips shares the id across them; `addTagsToAll` sends one `bulk_add` request per tag under one id. Also used where a removal or a stack change needs a request per picture, stack or group: taking pictures out of a set (grid, "Add to" menu, Studio item), taking pictures and faces off a person (grid), and unstacking or stacking several at once (`useStackOrdering`). |
+| `newOperationBatchId()` | function | Mints a `cli-…` correlation id for **one user gesture that fans out over several requests**. Unlike `X-Client-Id` it is per-call, not interceptor-injected: the handler passes `{ batchId }` down to every api call of the gesture, which sends it as `X-Operation-Batch-Id`. The backend records it as the operations' `batch_id`, so the gesture is one history step, one receipt (with its `+N`) and one `Ctrl+Z` (`backend_architecture.md` §21.2). The `cli-` namespace is load-bearing — the server mints `srv-` and rejects anything else from a client. Used by the selection gestures in `useSelectionTags` (`removeTagFromAll`, `addTagToRemaining`, `addTagsToAll`, `confirmPredictionOnAll`); `removeTagFromAll` is one `bulk_remove` request, and removing several chips shares the id across them; `addTagsToAll` sends one `bulk_add` request per tag under one id. Also used where one gesture needs several requests: taking pictures of an open stack out of a set (grid: one request for the set, one per stack), taking pictures and faces off a person (grid), and unstacking or stacking several at once (`useStackOrdering`). |
 | `operationBatchHeaders(batchId)` | function | The axios config carrying that header, or `undefined` when there is no gesture — the one place its spelling lives. Every api module that takes a `batchId` option merges it in. |
 | `isAuthenticated` | `ref<Boolean>` | Global auth state. Set by `login()`, `checkSession()`, `logout()`. |
 | `isReadOnly` | `computed<Boolean>` | `true` when `sessionContext.scope === 'READ'` (share-token session). |
@@ -9445,7 +9445,7 @@ inside its lightboxes, so the rail is empty on `/studio`.
   the first four named as the sheet cuts them, and selects them with the
   grid's gestures (click, Ctrl, Shift, Esc clears before it closes). A bar
   and a right-click menu offer *Remove from this …* (`DELETE
-  /picture_sets/{id}/members/{picture}`, the picture stays) and *Delete*
+  /picture_sets/{id}/members`, the pictures stay) and *Delete*
   (`deletePictures`, to the Scrapheap; also the Delete key).
 - **`StudioScene`** is blocking on the picture: the location's view (the
   camera's `view`, any of its pictures) is the stage, picked in the camera

@@ -384,6 +384,8 @@ def test_set_membership_changes_announce_set_ids():
         members = f"/api/v1/picture_sets/{set_id}/members"
         steps = [
             ("bulk add", "POST", members, {"picture_ids": [picture_id]}),
+            ("bulk remove", "DELETE", members, {"picture_ids": [picture_id]}),
+            ("bulk add again", "POST", members, {"picture_ids": [picture_id]}),
             ("remove", "DELETE", f"{members}/{picture_id}", None),
             ("replace", "PUT", members, {"picture_ids": [picture_id]}),
             ("evict", "PUT", members, {"picture_ids": [], "allow_empty": True}),
@@ -648,6 +650,7 @@ def test_reference_picture_set_created_with_character():
 
         # A bulk add into the reference set changes the character, as the
         # single-picture add already said; the sidebar drop now uses bulk.
+        # Taking pictures out in bulk changes it too.
         picture_id = _import_one_picture(client)
         emitted = []
         real_notify = server.vault.notify
@@ -656,15 +659,18 @@ def test_reference_picture_set_created_with_character():
             real_notify(event_type, data),
         )
         try:
-            resp = client.post(
-                f"/picture_sets/{ref_sets[0]['id']}/members",
-                json={"picture_ids": [picture_id]},
-            )
+            for method, count in (("POST", "added"), ("DELETE", "removed")):
+                emitted.clear()
+                resp = client.request(
+                    method,
+                    f"/api/v1/picture_sets/{ref_sets[0]['id']}/members",
+                    json={"picture_ids": [picture_id]},
+                )
+                assert resp.status_code == 200, (method, resp.text)
+                assert resp.json()[count] == 1
+                assert EventType.CHANGED_CHARACTERS in emitted, (method, emitted)
         finally:
             server.vault.notify = real_notify
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["added"] == 1
-        assert EventType.CHANGED_CHARACTERS in emitted, emitted
     finally:
         server.close()
         temp_dir.cleanup()

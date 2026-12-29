@@ -932,6 +932,71 @@ def test_the_undo_line_of_a_set_change_names_the_set(client, server):
     assert [o["summary"] for o in removed] == ["Removed 1 picture from Calendar 2027"]
 
 
+def test_pictures_taken_out_of_a_set_together_are_one_change(
+    monkeypatch, client, server
+):
+    """One request, one undo step and one announcement for the whole list.
+
+    A picture named twice counts once, a stacked picture takes its stack along,
+    and a picture that is not in the set changes nothing.
+    """
+    first, cover, member, kept, outside = (_upload(client) for _ in range(5))
+    r = client.post(f"{API}/stacks", json={"picture_ids": [cover, member]})
+    assert r.status_code == 200, r.text
+    created = client.post(f"{API}/picture_sets", json={"name": "Calendar 2027"})
+    set_id = created.json()["picture_set"]["id"]
+    members = f"{API}/picture_sets/{set_id}/members"
+    r = client.post(members, json={"picture_ids": [first, cover, kept]})
+    assert r.json()["added"] == 4, r.text
+
+    announced: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+            announced.append((sorted(data["picture_ids"]), data["origin_client_id"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+
+    def _remove(ids):
+        return client.request(
+            "DELETE",
+            members,
+            json={"picture_ids": ids},
+            headers={"X-Client-Id": "tab-1"},
+        )
+
+    def _held():
+        return set(client.get(members).json()["picture_ids"])
+
+    r = _remove([first, first, cover, outside])
+    assert (r.status_code, r.json()) == (200, {"status": "success", "removed": 3})
+    assert _held() == {kept}
+    (operation,) = _operations(server, op_type="picture_sets.members.remove")
+    assert operation["summary"] == "Removed 3 pictures from Calendar 2027"
+    assert sorted(operation["target_ids"]) == sorted([first, cover, member])
+    assert announced == [(sorted([first, cover, member]), "tab-1")]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _held() == {first, cover, member, kept}
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _held() == {kept}
+
+    # Nothing left to take out: no undo step, nothing announced.
+    announced.clear()
+    for ids in ([], [first, cover, outside]):
+        r = _remove(ids)
+        assert (r.status_code, r.json()) == (200, {"status": "success", "removed": 0})
+    assert len(_operations(server, op_type="picture_sets.members.remove")) == 1
+    assert announced == []
+
+    # A set deleted meanwhile answers as the bulk add does.
+    assert client.delete(f"{API}/picture_sets/{set_id}").status_code == 200
+    r = _remove([kept])
+    assert (r.status_code, r.json()["detail"]) == (404, "Picture set not found")
+
+
 def test_set_membership_undo_and_redo_announce_set_ids(monkeypatch, client, server):
     """The add, its undo and its redo each name the picture's ``set_ids``.
 

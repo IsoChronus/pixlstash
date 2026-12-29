@@ -2719,6 +2719,13 @@ _COMFYUI_SCOPE_REFUSED = (
     # Deletes and edits.
     ("DELETE", f"{API}/pictures/{{id}}", f"{API}/pictures/{_NO_ROW}", None),
     ("DELETE", f"{API}/picture_sets/{{id}}", f"{API}/picture_sets/{_NO_ROW}", None),
+    # It may add pictures to a set, not take them out.
+    (
+        "DELETE",
+        f"{API}/picture_sets/{{id}}/members",
+        f"{API}/picture_sets/{_NO_ROW}/members",
+        {"picture_ids": [1]},
+    ),
     ("DELETE", f"{API}/characters/{{id}}", f"{API}/characters/{_NO_ROW}", None),
     # Beside the steps it may ask for: what each operation's menu lists.
     (

@@ -381,7 +381,7 @@ import DrawPlaceholder from "../widgets/DrawPlaceholder.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import StudioSelectionBar from "../panels/StudioSelectionBar.vue";
 import { deletePictures, pictureThumbnailUrl } from "../../api/pictures";
-import { removePictureFromSet } from "../../api/pictureSets";
+import { removePicturesFromSet } from "../../api/pictureSets";
 import { getReferencePictures } from "../../api/characters";
 import { setStudioFavourite, stopUsingSetInStudio } from "../../api/studio";
 import { useNoticeStore } from "../../stores/useNoticeStore";
@@ -389,7 +389,6 @@ import { useOpenInLightbox } from "../../composables/useOpenInLightbox";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { newOperationBatchId } from "../../utils/apiClient";
 import { errorMessage } from "../../utils/apiError";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import { addOutfitToWardrobe, renameCard, withDraws } from "../../utils/studioCardActions";
@@ -503,24 +502,16 @@ function pictureVerb(key) {
 async function removeSelected() {
   const ids = [...selected.value];
   if (!ids.length) return;
-  const failed = [];
-  // One id for the whole gesture, so it is one undo step.
-  const batchId = newOperationBatchId();
-  for (const id of ids) {
-    try {
-      await removePictureFromSet(props.itemId, id, { batchId });
-    } catch (e) {
-      console.warn("Couldn't take a picture out of the Studio item", props.itemId, id, e);
-      failed.push(id);
-    }
-  }
-  selected.value = failed;
-  emit("changed");
-  if (failed.length) {
-    noticeStore.error(`Couldn't take ${failed.length} of the pictures out of ${item.value?.name}.`, {
+  try {
+    await removePicturesFromSet(props.itemId, ids);
+    selected.value = [];
+  } catch (e) {
+    console.warn("Couldn't take pictures out of the Studio item", props.itemId, ids, e);
+    noticeStore.error(`Couldn't take ${ids.length} of the pictures out of ${item.value?.name}.`, {
       key: "studio-pics-remove",
     });
   }
+  emit("changed");
 }
 
 /** Delete the selected pictures: to the Scrapheap, where they can be restored. */

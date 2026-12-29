@@ -184,7 +184,14 @@ def test_large_project_and_stack_routes_survive_sqlite_variable_ceiling():
     temp_dir, client, server = _setup()
     try:
         picture_ids = _first_n_pictures(server, 1001)
+        set_id = _create_set(client, "LargeRemoval")
         _force_variable_limit(server)
+
+        members = f"/api/v1/picture_sets/{set_id}/members"
+        for method, count in (("POST", "added"), ("DELETE", "removed")):
+            r = client.request(method, members, json={"picture_ids": picture_ids})
+            assert r.status_code == 200, (method, r.text)
+            assert r.json()[count] == len(picture_ids)
 
         project_response = client.patch(
             "/pictures/project",
@@ -384,6 +391,13 @@ def test_locked_set_rejects_membership_mutations():
         assert r.status_code == 423 and r.json()["detail"]["code"] == "set_locked"
         # single remove
         r = client.delete(f"/picture_sets/{set_id}/members/{pics[0]}")
+        assert r.status_code == 423 and r.json()["detail"]["code"] == "set_locked"
+        # bulk remove (`client.request` gets no automatic API prefix)
+        r = client.request(
+            "DELETE",
+            f"/api/v1/picture_sets/{set_id}/members",
+            json={"picture_ids": pics},
+        )
         assert r.status_code == 423 and r.json()["detail"]["code"] == "set_locked"
         # bulk add
         r = client.post(

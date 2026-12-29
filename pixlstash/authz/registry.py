@@ -1762,6 +1762,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Bulk replace set members; PUT blocked for READ tokens; owner only",
     ),
+    ("DELETE", "/api/v1/picture_sets/{id}/members"): RoutePolicy(
+        _OWNER,
+        justification="Bulk remove set members; DELETE blocked for READ tokens; owner only",
+    ),
     # ── projects.py ─────────────────────────────────────────────────────────
     ("GET", "/api/v1/projects"): _LIST_AWARE,
     ("GET", "/api/v1/projects/{id_or_name}"): RoutePolicy(

@@ -45,7 +45,7 @@ vi.mock("../../api/pictureSets", () => ({
     .mockResolvedValue([{ id: 7, name: "Portraits", picture_count: 1 }]),
   getPictureSetMembership: vi.fn().mockResolvedValue({}),
   bulkAddPicturesToSet: vi.fn(),
-  removePictureFromSet: vi.fn(),
+  removePicturesFromSet: vi.fn(),
 }));
 vi.mock("../../api/projects", () => ({
   listProjects: vi.fn().mockResolvedValue([{ id: 4, name: "Shoot" }]),

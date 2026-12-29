@@ -36,7 +36,7 @@ vi.mock("../../api/folders", () => ({
 vi.mock("../../api/pictureSets", () => ({
   bulkAddPicturesToSet: vi.fn(),
   getPictureSetMembership: vi.fn(),
-  removePictureFromSet: vi.fn(),
+  removePicturesFromSet: vi.fn(),
 }));
 vi.mock("../../api/characters", () => ({
   addCharacterFaces: vi.fn(),

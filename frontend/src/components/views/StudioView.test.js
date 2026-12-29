@@ -32,7 +32,7 @@ const api = vi.hoisted(() => ({
   bulkAddPicturesToSet: vi.fn(),
   deleteCharacter: vi.fn(),
   patchCharacter: vi.fn(),
-  removePictureFromSet: vi.fn(),
+  removePicturesFromSet: vi.fn(),
   removeTake: vi.fn(),
   fileFinishedTakes: vi.fn(),
   deletePictures: vi.fn(),
@@ -83,7 +83,7 @@ vi.mock("../../api/pictureSets", () => ({
   deletePictureSet: api.deletePictureSet,
   patchPictureSet: api.patchPictureSet,
   bulkAddPicturesToSet: api.bulkAddPicturesToSet,
-  removePictureFromSet: api.removePictureFromSet,
+  removePicturesFromSet: api.removePicturesFromSet,
 }));
 vi.mock("../../api/characters", () => ({
   characterThumbnailUrl: (id) => `/character/${id}.webp`,
@@ -980,7 +980,7 @@ describe("a location's pictures", () => {
     const overview = structuredClone(OVERVIEW);
     overview.locations[0].picture_ids = [31, 32, 33, 34, 35];
     api.getStudioOverview.mockResolvedValue(overview);
-    api.removePictureFromSet.mockResolvedValue({});
+    api.removePicturesFromSet.mockResolvedValue({});
     const wrapper = await mountAt("/studio?section=locations&open=location:30");
     expect(wrapper.findAll("figcaption").map((f) => f.text())).toEqual([
       "Front", "Reverse", "Left", "Right", "Picture 5",
@@ -991,13 +991,8 @@ describe("a location's pictures", () => {
     // The selection pill, as on every grid.
     await wrapper.find('[data-testid="studio-pics-bar"] [data-verb="remove"]').trigger("click");
     await flushPromises();
-    const [[, , { batchId }]] = api.removePictureFromSet.mock.calls;
-    expect(batchId).toMatch(/^cli-/);
-    // One id for both, so one Undo puts both back.
-    expect(api.removePictureFromSet.mock.calls).toEqual([
-      [30, 31, { batchId }],
-      [30, 33, { batchId }],
-    ]);
+    // One request for both, so one Undo puts both back.
+    expect(api.removePicturesFromSet.mock.calls).toEqual([[30, [31, 33]]]);
     // The picture is only taken out of the location, never deleted.
     expect(api.deletePictures).not.toHaveBeenCalled();
   });

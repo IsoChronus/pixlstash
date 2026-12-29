@@ -229,6 +229,20 @@ def test_the_owners_edits_win_until_reset(env):
     assert _row(client, set_id)["smart"]["custom"] is False
 
 
+def test_pictures_taken_out_together_stay_out_of_a_smart_set(env):
+    server, client = env
+    a, b, c = _pictures(server, "smart-bulk-out", [5, 5, 5])
+    set_id = _smart(client, "Thinned", "tag=smart-bulk-out&min_score=4")
+    # `client.request` gets no automatic API prefix, unlike `client.post`.
+    r = client.request(
+        "DELETE", f"/api/v1/picture_sets/{set_id}/members", json={"picture_ids": [a, b]}
+    )
+    assert r.status_code == 200, r.text
+    refresh_smart_sets(server)
+    assert _members(client, set_id) == {c}
+    assert _row(client, set_id)["smart"]["custom"] is True
+
+
 def test_adding_a_picture_the_filter_holds_makes_it_the_owners(env):
     server, client = env
     a, b = _pictures(server, "smart-claim", [5, 5])

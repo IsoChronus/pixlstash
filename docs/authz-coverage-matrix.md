@@ -438,6 +438,7 @@ listing to suppress.
 | GET | `/api/v1/picture_sets/{id}/members` | set_scoped | id=id |  |
 | POST | `/api/v1/picture_sets/{id}/members` | owner_only |  | Bulk add set members; POST blocked for READ tokens; owner only |
 | PUT | `/api/v1/picture_sets/{id}/members` | owner_only |  | Bulk replace set members; PUT blocked for READ tokens; owner only |
+| DELETE | `/api/v1/picture_sets/{id}/members` | owner_only |  | Bulk remove set members; DELETE blocked for READ tokens; owner only |
 | POST | `/api/v1/picture_sets/{id}/members/{picture_id}` | owner_only |  | Add set member; POST blocked for READ tokens; owner only |
 | DELETE | `/api/v1/picture_sets/{id}/members/{picture_id}` | owner_only |  | Remove set member; DELETE blocked for READ tokens; owner only |
 | GET | `/api/v1/picture_sets/{id}/thumbnail` | set_scoped | id=id |  |

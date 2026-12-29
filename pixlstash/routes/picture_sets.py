@@ -87,6 +87,7 @@ from pixlstash.utils.service.smart_set_refresher import (
 )
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.sql_chunking import chunked
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
 from pixlstash.utils.query.predicate_filter import (
     _SQLITE_MAX_INT,
@@ -232,6 +233,13 @@ class PictureSetBulkAddResponse(BaseModel):
 
     status: str
     added: int
+
+
+class PictureSetBulkRemoveResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    status: str
+    removed: int
 
 
 class PictureSetBulkReplaceResponse(BaseModel):
@@ -2188,6 +2196,76 @@ def create_router(server) -> APIRouter:
             )
         return {"status": "success"}
 
+    def _remove_members(
+        set_id: int, picture_ids: list[int], request: Request
+    ) -> Optional[int]:
+        """Take pictures out of a set as one undo step, and announce it.
+
+        Returns:
+            The number of memberships removed, or ``None`` when there is no
+            such set.
+        """
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        reference_character_id = _find_reference_character_id_for_set(set_id)
+        set_name: list[str] = []
+
+        def remove_members(session, set_id, picture_ids):
+            picture_set = session.get(PictureSet, set_id)
+            if picture_set is None:
+                return None
+            set_name.append(picture_set.name)
+            # Membership of a locked set is frozen - no removals until unlocked.
+            enforce_set_not_locked(
+                session, picture_set, "remove pictures from a locked set"
+            )
+            # Sets are atomic for stacks: removing any stacked picture removes
+            # every member of its stack from the set. This also covers the case
+            # where the requested id is a collapsed-stack leader shown because a
+            # different member of its stack is the one actually in the set.
+            target_ids = expand_picture_ids_to_stacks(session, picture_ids)
+            members = [
+                member
+                for chunk in chunked(target_ids)
+                for member in session.exec(
+                    select(PictureSetMember).where(
+                        PictureSetMember.set_id == set_id,
+                        PictureSetMember.picture_id.in_(chunk),
+                    )
+                )
+            ]
+            if not members:
+                return 0
+            for m in members:
+                session.delete(m)
+            # A smart set keeps the owner's removal over its filter (#2148).
+            record_hand_edit(picture_set, removed=[m.picture_id for m in members])
+            session.add(picture_set)
+            session.flush()
+            return len(members)
+
+        # Stack-atomic like the adds: the removal takes the whole stack out,
+        # so the snapshot has to cover the whole stack too.
+        removed, operation = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            remove_members,
+            set_id,
+            picture_ids,
+            op_type="picture_sets.members.remove",
+            picture_ids=picture_ids,
+            expand_stacks=True,
+            summary=_membership_summary("Removed", "from", set_name),
+            **operation_log_service.request_context(request),
+        )
+        if removed:
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
+            if reference_character_id is not None:
+                server.vault.notify(
+                    EventType.CHANGED_CHARACTERS,
+                    {"source": "ui", "origin_client_id": origin_client_id},
+                )
+        return removed
+
     @router.delete(
         "/picture_sets/{id}/members/{picture_id}",
         summary="Remove picture from set",
@@ -2195,69 +2273,38 @@ def create_router(server) -> APIRouter:
         response_model=PictureSetRemovePictureResponse,
     )
     def remove_picture_from_set(id: int, picture_id: int, request: Request):
-        origin_client_id = getattr(request.state, "origin_client_id", None)
-        reference_character_id = _find_reference_character_id_for_set(id)
-
-        set_name: list[str] = []
-
-        def remove_member(session, id, picture_id, reference_character_id=None):
-            # Membership of a locked set is frozen - no removals until unlocked.
-            picture_set = session.get(PictureSet, id)
-            if picture_set is not None:
-                set_name.append(picture_set.name)
-                enforce_set_not_locked(
-                    session, picture_set, "remove pictures from a locked set"
-                )
-            # Sets are atomic for stacks: removing any stacked picture removes
-            # every member of its stack from the set. This also covers the case
-            # where the requested id is a collapsed-stack leader shown because a
-            # different member of its stack is the one actually in the set.
-            target_ids = expand_picture_ids_to_stacks(session, [picture_id])
-            members = session.exec(
-                select(PictureSetMember).where(
-                    PictureSetMember.set_id == id,
-                    PictureSetMember.picture_id.in_(target_ids),
-                )
-            ).all()
-            if not members:
-                return False
-            for m in members:
-                session.delete(m)
-            if picture_set is not None:
-                # A smart set keeps the owner's removal over its filter (#2148).
-                record_hand_edit(picture_set, removed=[m.picture_id for m in members])
-                session.add(picture_set)
-            session.flush()
-            return True
-
-        # Stack-atomic like the add above: the removal takes the whole stack out,
-        # so the snapshot has to cover the whole stack too.
-        success, operation = operation_log_service.run_recorded_metadata_task(
-            server.vault,
-            remove_member,
-            id,
-            picture_id,
-            reference_character_id=reference_character_id,
-            op_type="picture_sets.members.remove",
-            picture_ids=[picture_id],
-            expand_stacks=True,
-            summary=_membership_summary("Removed", "from", set_name),
-            **operation_log_service.request_context(request),
-        )
-        if success:
-            if operation is not None:
-                _announce_set_ids(operation["target_ids"], origin_client_id)
-            if reference_character_id is not None:
-                server.vault.notify(
-                    EventType.CHANGED_CHARACTERS,
-                    {
-                        "source": "ui",
-                        "origin_client_id": origin_client_id,
-                    },
-                )
-        else:
+        if not _remove_members(id, [picture_id], request):
             raise HTTPException(status_code=404, detail="Picture not in set")
         return {"status": "success"}
+
+    @router.delete(
+        "/picture_sets/{id}/members",
+        summary="Bulk remove pictures from set",
+        description=(
+            "Removes a batch of pictures from a set in one undo step. Skips "
+            "pictures not in the set. A stacked picture takes its whole stack "
+            "out, so `removed` can be more than the pictures sent."
+        ),
+        response_model=PictureSetBulkRemoveResponse,
+    )
+    def bulk_remove_pictures_from_set(
+        id: int, request: Request, payload: dict = Body(...)
+    ):
+        raw_ids = payload.get("picture_ids", [])
+        if not isinstance(raw_ids, list):
+            raise HTTPException(status_code=400, detail="picture_ids must be a list")
+        try:
+            picture_ids = [json_id(i) for i in raw_ids]
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400, detail="All picture ids must be integers"
+            )
+        if not picture_ids:
+            return {"status": "success", "removed": 0}
+        removed = _remove_members(id, picture_ids, request)
+        if removed is None:
+            raise HTTPException(status_code=404, detail="Picture set not found")
+        return {"status": "success", "removed": removed}
 
     @router.post(
         "/picture_sets/{id}/members",

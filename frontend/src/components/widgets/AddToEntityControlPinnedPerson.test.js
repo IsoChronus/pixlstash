@@ -22,7 +22,7 @@ vi.mock("../../api/pictureSets", () => ({
   listPictureSets: vi.fn(async () => SETS),
   getPictureSetMembership: vi.fn(async () => ({})),
   bulkAddPicturesToSet: vi.fn(),
-  removePictureFromSet: vi.fn(),
+  removePicturesFromSet: vi.fn(),
 }));
 vi.mock("../../api/characters", () => ({
   listCharacters: vi.fn(async () => PEOPLE),

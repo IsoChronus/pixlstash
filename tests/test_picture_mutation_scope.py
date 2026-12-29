@@ -732,6 +732,7 @@ _IDS_PAST_64_BITS = ("1e999", str(2**63))
         ("POST", "/picture_sets", '{"name": "s", "project_id": $id}'),
         ("POST", "/picture_sets/1/members", '{"picture_ids": [$id]}'),
         ("PUT", "/picture_sets/1/members", '{"picture_ids": [$id]}'),
+        ("DELETE", "/picture_sets/1/members", '{"picture_ids": [$id]}'),
         ("PATCH", "/characters/$character", '{"project_ids": [$id]}'),
         ("PATCH", "/characters/$character", '{"project_id": $id}'),
         ("PATCH", "/characters/$character", '{"thumbnail_picture_id": $id}'),
@@ -839,6 +840,26 @@ def test_bulk_delete_scoped_token_blocked(env, scoped):
     assert r.status_code == 200, r.text
     ids = {p["id"] for p in r.json()}
     assert a in ids and b in ids, "a scoped bulk-delete must not delete anything"
+
+
+def test_bulk_set_removal_is_the_owners(env, scoped):
+    """A link to the set itself cannot take its pictures out. The owner can."""
+    server, client, picture_ids, _ = env
+    anon, tok = scoped
+    # The set the share token of ``fresh_state`` opens.
+    members = f"{API}/picture_sets/1/members"
+    body = {"picture_ids": picture_ids[:2]}
+    assert client.post(members, json=body).status_code == 200
+    assert_real_route(server.api, "DELETE", members)
+
+    r = anon.request("DELETE", members, json=body, headers=_bearer(tok))
+    assert r.status_code == 403, r.text
+    # In scope for reading, and still full.
+    r = anon.get(members, headers=_bearer(tok))
+    assert sorted(r.json()["picture_ids"]) == sorted(picture_ids[:2]), r.text
+
+    r = client.request("DELETE", members, json=body)
+    assert (r.status_code, r.json()["removed"]) == (200, 2), r.text
 
 
 def test_bulk_delete_in_scope_succeeds(env, monkeypatch):

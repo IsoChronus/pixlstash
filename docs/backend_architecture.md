@@ -848,6 +848,7 @@ Public guest scoring and shared-link endpoints.
 | PATCH  | /api/v1/picture_sets/{id}                                                     | picture_sets    | Update picture set                                            |
 | DELETE | /api/v1/picture_sets/{id}                                                     | picture_sets    | Delete picture set                                            |
 | GET    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | List picture set members                                      |
+| DELETE | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk remove pictures from set                                 |
 | POST   | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk add pictures to set                                      |
 | PUT    | /api/v1/picture_sets/{id}/members                                             | picture_sets    | Bulk replace picture set members                              |
 | POST   | /api/v1/picture_sets/{id}/members/{picture_id}                                | picture_sets    | Add picture to set                                            |

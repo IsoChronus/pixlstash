@@ -1540,7 +1540,7 @@ import {
   getPictureSet,
   bulkAddPicturesToSet,
   listPictureSets,
-  removePictureFromSet,
+  removePicturesFromSet,
 } from "../../api/pictureSets";
 import { getSharedPictureIds, revokeTokensByResource } from "../../api/users";
 import { listTaggers } from "../../api/taggers";
@@ -3919,33 +3919,21 @@ async function removeFromGroup() {
       for (const id of memberIds) idsToRemoveFromSet.add(id);
     }
 
-    let left = new Set();
+    let left = [];
     try {
-      // Remove from picture set (all affected IDs in parallel). A refusal waits
-      // for the others, so the refresh below reads what the server ended with.
       // One id for the whole gesture, the stacks below included, so it is one
       // undo step.
       const batchId = newOperationBatchId();
       const removalIds = [...idsToRemoveFromSet];
-      const removals = await Promise.allSettled(
-        removalIds.map((id) => removePictureFromSet(setId, id, { batchId })),
-      );
-      const refused = removals.find((r) => r.status === "rejected");
-      left = new Set(
-        removalIds
-          .filter((_, i) => removals[i].status === "fulfilled")
-          .map(String),
-      );
+      await removePicturesFromSet(setId, removalIds, { batchId });
+      left = removalIds;
 
-      // For expanded stacks: also remove the selected picture(s) that left the
-      // set from the stack itself, so they become standalone images. A refusal
-      // of another picture does not keep these in their stack.
-      const unstacks = [...stackRemovalsForExpanded.entries()]
-        .map(([stackId, ids]) => [stackId, ids.filter((id) => left.has(String(id)))])
-        .filter(([, ids]) => ids.length);
-      if (unstacks.length) {
+      // For expanded stacks: also remove the selected picture(s) from the
+      // stack itself, so they become standalone images. A refusal above keeps
+      // them in their stack.
+      if (stackRemovalsForExpanded.size) {
         await Promise.all(
-          unstacks.map(([stackId, ids]) =>
+          [...stackRemovalsForExpanded.entries()].map(([stackId, ids]) =>
             removeStackMembers(stackId, ids, { batchId }).catch(
               (err) => {
                 console.error("Failed to remove from stack:", err);
@@ -3966,8 +3954,6 @@ async function removeFromGroup() {
           ),
         );
       }
-
-      if (refused) throw refused.reason;
     } catch (err) {
       console.error("Failed to remove pictures from set", err);
       noticeStore.error(
@@ -3976,7 +3962,7 @@ async function removeFromGroup() {
       );
     }
 
-    takeOffGrid([...left]);
+    takeOffGrid(left);
     await fetchAllGridImages();
     loadedRanges.value = [];
     updateVisibleThumbnails();

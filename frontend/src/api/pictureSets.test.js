@@ -7,6 +7,7 @@ vi.mock("../utils/apiClient", () => ({
 }));
 
 import { apiClient } from "../utils/apiClient";
+import { onSetMembershipChange } from "../utils/setDrag.js";
 import {
   listPictureSets,
   createPictureSet,
@@ -14,7 +15,7 @@ import {
   deletePictureSet,
   getPictureSetMembership,
   bulkAddPicturesToSet,
-  removePictureFromSet,
+  removePicturesFromSet,
   getLockedMembers,
 } from "./pictureSets";
 
@@ -102,23 +103,30 @@ describe("api/pictureSets", () => {
     });
   });
 
-  // Removal is per-picture, so it addresses one picture at a time.
-  it("removePictureFromSet addresses one picture within one set", async () => {
-    apiClient.delete.mockResolvedValue({ data: {} });
-    await removePictureFromSet(5, 42);
-    expect(apiClient.delete).toHaveBeenCalledWith(
-      "/picture_sets/5/members/42",
-      undefined,
-    );
+  // One request for the whole selection. A large one can take longer than the
+  // client's default time limit.
+  it("removePicturesFromSet DELETEs every id in one request", async () => {
+    apiClient.delete.mockResolvedValue({ data: { removed: 2 } });
+    const announced = [];
+    const stop = onSetMembershipChange((change) => announced.push(change));
+    await removePicturesFromSet(5, [42, 43]);
+    stop();
+
+    expect(apiClient.delete.mock.calls).toEqual([
+      ["/picture_sets/5/members", { data: { picture_ids: [42, 43] }, timeout: 0 }],
+    ]);
+    expect(announced).toEqual([
+      { setId: 5, pictureIds: [42, 43], added: false },
+    ]);
   });
 
-  it("removePictureFromSet takes a picture that had already left as removed", async () => {
+  it("removePicturesFromSet takes a set that is gone as already empty", async () => {
     apiClient.delete.mockRejectedValueOnce({ response: { status: 404 } });
-    await expect(removePictureFromSet(5, 42)).resolves.toBeNull();
+    await expect(removePicturesFromSet(5, [42])).resolves.toBeNull();
 
     const refused = { response: { status: 423 } };
     apiClient.delete.mockRejectedValueOnce(refused);
-    await expect(removePictureFromSet(5, 42)).rejects.toBe(refused);
+    await expect(removePicturesFromSet(5, [42])).rejects.toBe(refused);
   });
 
   it("getLockedMembers GETs the locked-members route", async () => {

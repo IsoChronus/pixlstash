@@ -1,10 +1,9 @@
 // Picture sets resource - /picture_sets.
 //
-// Membership is left one picture at a time
-// (`/picture_sets/{id}/members/{pictureId}`) and joined in bulk
-// (`/picture_sets/{id}/members`), which records ONE undoable operation and
-// skips pictures already in the set. The per-picture add answers 400 for one
-// already there, which failed a whole drop, so the client no longer calls it.
+// Membership is joined and left in bulk (`/picture_sets/{id}/members`), which
+// records ONE undoable operation and skips pictures already there or already
+// gone. The per-picture routes answer an error for those, so the client does
+// not call them.
 
 import {
   API_BASE_URL,
@@ -138,30 +137,37 @@ export async function bulkAddPicturesToSet(setId, pictureIds) {
 }
 
 /**
- * Remove one picture from a set, and its whole stack with it.
- *
- * A 404 means the picture is not in the set. That is what the caller asked for,
- * and the usual answer for the second picture of one stack.
+ * Take pictures out of a set, in one request and one undo step. A stacked
+ * picture takes its whole stack out with it.
  *
  * @param {number|string} setId
- * @param {number|string} pictureId
+ * @param {Array<number|string>} pictureIds - pictures not in the set are
+ *   skipped.
  * @param {Object} [options]
- * @param {string} [options.batchId] - groups several removals into one undo.
- * @returns {Promise<Object|null>} the response body, or `null` when the picture
- *   had already left.
+ * @param {string} [options.batchId] - the gesture this belongs to, from
+ *   `newOperationBatchId`, when it sends other changes too.
+ * @returns {Promise<Object|null>} the response body, whose `removed` counts the
+ *   memberships taken away. Null when the set is gone, which is what the
+ *   caller asked for: nothing of it is left to take out.
  */
-export async function removePictureFromSet(setId, pictureId, { batchId } = {}) {
+export async function removePicturesFromSet(
+  setId,
+  pictureIds,
+  { batchId } = {},
+) {
   const result = await unwrap(
-    apiClient.delete(
-      setsUrl(`/${setId}/members/${pictureId}`),
-      operationBatchHeaders(batchId),
-    ),
+    apiClient.delete(setsUrl(`/${setId}/members`), {
+      data: { picture_ids: pictureIds },
+      ...operationBatchHeaders(batchId),
+      // One request for a selection of any size.
+      timeout: 0,
+    }),
   ).catch((err) => {
     if (err?.response?.status !== 404) throw err;
-    console.debug(`Picture ${pictureId} had already left set ${setId}`);
+    console.debug(`Set ${setId} was already gone; nothing to take out of it`);
     return null;
   });
-  notifySetMembershipChange(setId, [pictureId], false);
+  notifySetMembershipChange(setId, pictureIds, false);
   return result;
 }
 

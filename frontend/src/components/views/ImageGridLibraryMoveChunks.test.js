@@ -391,6 +391,9 @@ describe("removing a selection from the open set", () => {
     return wrapper.vm.$.setupState;
   }
 
+  const sent = () =>
+    apiDelete.mock.calls.map(([url, config]) => [url, config.data.picture_ids]);
+
   it("takes a stack out of that set when another set is opened meanwhile", async () => {
     const grid = await openSet();
     const stack = Promise.withResolvers();
@@ -405,13 +408,10 @@ describe("removing a selection from the open set", () => {
     stack.resolve({ data: { id: 7, picture_ids: [1, 2] } });
     await removing;
 
-    expect(apiDelete.mock.calls.map(([url]) => url)).toEqual([
-      "/picture_sets/5/members/1",
-      "/picture_sets/5/members/2",
-    ]);
+    expect(sent()).toEqual([["/picture_sets/5/members", [1, 2]]]);
   });
 
-  it("reports a refused removal, but not a picture that had already left", async () => {
+  it("reports a refused removal, but not a set that is already gone", async () => {
     const grid = await openSet();
     vi.spyOn(console, "error").mockImplementation(() => {});
     wrapper.vm.allGridImages = [{ id: 1, stack_id: null, tags: [] }];
@@ -423,24 +423,22 @@ describe("removing a selection from the open set", () => {
     expect(apiDelete).toHaveBeenCalledTimes(1);
     expect(notice()).toBeUndefined();
 
-    // The grid is read again only once the other removals have ended too.
+    // The grid is read again only once the answer is here.
     wrapper.vm.allGridImages = [1, 2].map((id) => ({ id, stack_id: null, tags: [] }));
     wrapper.vm.selectedImageIds = [1, 2];
-    const second = Promise.withResolvers();
-    apiDelete
-      .mockRejectedValueOnce({ response: { status: 503 } })
-      .mockReturnValueOnce(second.promise);
+    const answer = Promise.withResolvers();
+    apiDelete.mockReturnValueOnce(answer.promise);
     const removing = grid.removeFromGroup();
     await flushPromises();
     expect(wrapper.vm.selectedImageIds).toEqual([1, 2]);
 
-    second.resolve({ data: {} });
+    answer.reject({ response: { status: 503 } });
     await removing;
     expect(notice()).toMatchObject({ level: "error" });
     expect(wrapper.vm.selectedImageIds).toEqual([]);
   });
 
-  it("still takes a picture that left the set out of its open stack when another is refused", async () => {
+  it("leaves an open stack alone when the set removal is refused", async () => {
     const grid = await openSet();
     vi.spyOn(console, "error").mockImplementation(() => {});
     wrapper.vm.allGridImages = [
@@ -449,18 +447,11 @@ describe("removing a selection from the open set", () => {
     ];
     grid.expandedStackIds = new Set(["7"]);
     wrapper.vm.selectedImageIds = [1, 3];
-    apiDelete.mockImplementation((url) =>
-      url === "/picture_sets/5/members/3"
-        ? Promise.reject({ response: { status: 503 } })
-        : Promise.resolve({ data: {} }),
-    );
+    apiDelete.mockRejectedValue({ response: { status: 503 } });
 
     await grid.removeFromGroup();
 
-    const stackCalls = apiDelete.mock.calls.filter(([url]) => url === "/stacks/7/members");
-    expect(stackCalls).toEqual([
-      ["/stacks/7/members", expect.objectContaining({ data: { picture_ids: [1] } })],
-    ]);
+    expect(sent()).toEqual([["/picture_sets/5/members", [1, 3]]]);
     expect(
       useNoticeStore().notices.find((n) => n.key === "set-remove-pictures"),
     ).toMatchObject({ level: "error" });
@@ -543,10 +534,9 @@ describe("removing a selection from the open set", () => {
 
     await grid.removeFromGroup();
 
-    expect(apiDelete.mock.calls.map(([url]) => url)).toEqual([
-      "/picture_sets/5/members/1",
-      "/picture_sets/5/members/3",
-      "/stacks/7/members",
+    expect(sent()).toEqual([
+      ["/picture_sets/5/members", [1, 3]],
+      ["/stacks/7/members", [1]],
     ]);
     expect(batchIds()[0]).toMatch(/^cli-/);
     expect(new Set(batchIds()).size).toBe(1);
