@@ -696,4 +696,99 @@ describe("character thumbnail object URLs", () => {
     expect(shownThumbnail(wrapper, GRACE.name)).toBe(urlsFor(GRACE)[1]);
     wrapper.unmount();
   });
+
+  const thumbnailReads = () =>
+    apiGet.mock.calls.flatMap(([url]) => {
+      const thumbnail = THUMBNAIL_PATH.exec(String(url ?? ""));
+      return thumbnail ? [Number(thumbnail[1])] : [];
+    });
+
+  async function refresh(wrapper, options) {
+    apiGet.mockClear();
+    wrapper.vm.refreshSidebar(options);
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+  }
+
+  it("asks for a face again only after a later change", async () => {
+    const wrapper = await mountSidebar();
+
+    // The refresh that a change's event brings, when an earlier refresh asked
+    // for the faces since. The list is read all the same.
+    await refresh(wrapper, { changeNoted: true });
+    expect(apiGet.mock.calls.map(([url]) => url)).toContain("/characters");
+    expect(thumbnailReads()).toEqual([]);
+
+    // The event arrives while a refresh still reads the list. Off what the
+    // sidebar EXPOSES, which is all the app's template ref can call:
+    // test-utils' `vm` would serve it from setup state either way.
+    apiGet.mockClear();
+    wrapper.vm.refreshSidebar({ changeNoted: true });
+    wrapper.vm.$.exposed.noteChange();
+    for (let i = 0; i < 5; i += 1) await flushPromises();
+    expect(thumbnailReads()).toEqual([ADA.id, GRACE.id]);
+    await refresh(wrapper, { changeNoted: true });
+    expect(thumbnailReads()).toEqual([]);
+
+    // Any other refresh may follow a change of its own.
+    failingIds.add(GRACE.id);
+    await refresh(wrapper);
+    expect(thumbnailReads()).toEqual([ADA.id, GRACE.id]);
+
+    // A face that could not be read is asked for by the next refresh.
+    await refresh(wrapper, { changeNoted: true });
+    expect(thumbnailReads()).toEqual([GRACE.id]);
+    wrapper.unmount();
+  });
+
+  it("owes one run of requests while many faces are still to come", async () => {
+    const person = (id, name = `Person ${id}`) => ({ ...ADA, id, name });
+    let people = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => person(id));
+    const waiting = [];
+    apiGet.mockImplementation((url) => {
+      if (url === "/characters") return Promise.resolve({ data: people });
+      // The counts read this list too. They stop here, so that a new name
+      // below can only come from the refresh of the people.
+      if (/\/summary$/.test(String(url ?? ""))) return new Promise(() => {});
+      if (!THUMBNAIL_PATH.test(String(url ?? "")))
+        return Promise.resolve(respond(url));
+      return new Promise((resolve) => {
+        waiting.push(() => resolve({ data: { person: 0 }, headers: {} }));
+      });
+    });
+    const answer = async (count) => {
+      waiting.splice(0, count).forEach((resolve) => resolve());
+      for (let i = 0; i < 5; i += 1) await flushPromises();
+    };
+    const wrapper = await mountSidebar();
+    expect(thumbnailReads()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // One person renamed, one deleted, one new. The names do not wait.
+    people = [person(1, "Renamed"), ...people.slice(2), person(9)];
+    await refresh(wrapper);
+    expect(thumbnailReads()).toEqual([]);
+    expect(characterRow(wrapper, "Renamed")).toBeTruthy();
+    expect(characterRow(wrapper, "Person 2")).toBeUndefined();
+    expect(characterRow(wrapper, "Person 9")).toBeTruthy();
+
+    await refresh(wrapper);
+    expect(thumbnailReads()).toEqual([]);
+
+    // Six left fill the browser's connections; five leave one free.
+    await answer(2);
+    expect(thumbnailReads()).toEqual([]);
+    await answer(1);
+    expect(thumbnailReads()).toEqual([1, 3, 4, 5, 6, 7, 8, 9]);
+
+    // Both refreshes were owed the same run, and it has been made.
+    await answer(waiting.length);
+    expect(thumbnailReads()).toEqual([1, 3, 4, 5, 6, 7, 8, 9]);
+
+    // A sidebar that is gone makes no run it owed.
+    await refresh(wrapper);
+    await refresh(wrapper);
+    expect(thumbnailReads()).toEqual([]);
+    wrapper.unmount();
+    await answer(waiting.length);
+    expect(thumbnailReads()).toEqual([]);
+  });
 });

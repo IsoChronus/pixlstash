@@ -74,17 +74,21 @@ export function useSidebarRefresh({ sidebarRef }) {
     }
   }
 
+  // Both debounced refreshes tell the sidebar about the change at once, so that
+  // whatever it asks for while they wait is not asked for again by them.
   function refreshSidebarDebounced() {
+    sidebarRef.value?.noteChange();
     if (sidebarRefreshDebounceTimeout) {
       clearTimeout(sidebarRefreshDebounceTimeout);
     }
     sidebarRefreshDebounceTimeout = setTimeout(() => {
       sidebarRefreshDebounceTimeout = null;
-      refreshSidebar();
+      refreshSidebar({ changeNoted: true });
     }, SIDEBAR_REFRESH_DEBOUNCE_MS);
   }
 
   function refreshSidebarPicturesDebounced(flash) {
+    sidebarRef.value?.noteChange();
     if (flash) sidebarRefreshPicturesFlash = true;
     if (sidebarRefreshPicturesDebounceTimeout) {
       clearTimeout(sidebarRefreshPicturesDebounceTimeout);
@@ -93,7 +97,10 @@ export function useSidebarRefresh({ sidebarRef }) {
       sidebarRefreshPicturesDebounceTimeout = null;
       const doFlash = sidebarRefreshPicturesFlash;
       sidebarRefreshPicturesFlash = false;
-      refreshSidebar(doFlash ? { flashCounts: true } : {});
+      refreshSidebar({
+        changeNoted: true,
+        ...(doFlash && { flashCounts: true }),
+      });
     }, SIDEBAR_REFRESH_PICTURES_DEBOUNCE_MS);
   }
 

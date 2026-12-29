@@ -4044,15 +4044,14 @@ function runOwedPass() {
   return fetchSidebarData();
 }
 
-async function fetchCharacters() {
+async function fetchCharacters({ changeNoted = false } = {}) {
+  if (!changeNoted) noteChange();
   setLoading(true);
   setError(null);
   try {
     const [nextCharacters] = await entityLists.invalidate(["characters"]);
     entityNames.mergeCharacterNames(nextCharacters);
-    for (const char of nextCharacters) {
-      fetchCharacterThumbnail(char.id);
-    }
+    fetchCharacterThumbnails();
   } catch (e) {
     setError(e.message);
   } finally {
@@ -4064,7 +4063,7 @@ function refreshSidebar(options = {}) {
   if (options?.flashCounts) {
     flashCountsNextFetch.value = true;
   }
-  fetchCharacters();
+  fetchCharacters({ changeNoted: options?.changeNoted });
   fetchPictureSets();
   fetchProjects();
   fetchSharedIds();
@@ -4072,7 +4071,37 @@ function refreshSidebar(options = {}) {
   fetchLibraryFolders();
 }
 
+// One request per person, so with many people a refresh is mostly these. Two
+// rules keep refreshes close together from asking for the same faces twice:
+// - A face asked for after the newest change already shows it: the server stores
+//   a change before it announces it, and looks the face up for every request.
+//   `useSidebarRefresh` notes a change when it hears of it and refreshes later;
+//   any other refresh may follow a change of its own, so it notes one itself.
+// - While as many requests are left as the browser sends at a time, new ones
+//   would only wait behind them. One run is owed instead, for all changes.
+const BROWSER_CONNECTIONS = 6;
+let changesNoted = 0;
+const thumbnailAskedAfter = new Map();
+let thumbnailRequestsLeft = 0;
+let thumbnailRunOwed = false;
+
+function noteChange() {
+  changesNoted += 1;
+}
+
+function fetchCharacterThumbnails() {
+  thumbnailRunOwed = thumbnailRequestsLeft >= BROWSER_CONNECTIONS;
+  if (thumbnailRunOwed) return;
+  for (const { id } of characters.value) {
+    if (thumbnailAskedAfter.get(id) !== changesNoted) {
+      fetchCharacterThumbnail(id);
+    }
+  }
+}
+
 async function fetchCharacterThumbnail(characterId) {
+  thumbnailAskedAfter.set(characterId, changesNoted);
+  thumbnailRequestsLeft += 1;
   try {
     // No cache-buster: a fresh `?cb=` per call re-downloaded every character
     // thumbnail on every sidebar refresh, against an already-expensive route
@@ -4088,7 +4117,11 @@ async function fetchCharacterThumbnail(characterId) {
     setCharacterThumbnail(characterId, URL.createObjectURL(blob), etag);
   } catch (e) {
     console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
+    thumbnailAskedAfter.delete(characterId);
     setCharacterThumbnail(characterId, null);
+  } finally {
+    thumbnailRequestsLeft -= 1;
+    if (thumbnailRunOwed && !sidebarUnmounted) fetchCharacterThumbnails();
   }
 }
 
@@ -5047,6 +5080,7 @@ defineExpose({
   openEntityMenu,
   closeEntityMenu: closeSidebarCtxMenu,
   refreshSidebar,
+  noteChange,
   openSettingsDialog,
   chooseLibraryFolder,
   offerLoosePictures,
