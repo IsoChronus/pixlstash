@@ -38,6 +38,7 @@ and ``dataset_picker.pick_references`` (the training-set picker).
 from __future__ import annotations
 
 import mmap
+import sys
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
@@ -46,6 +47,7 @@ from typing import Callable, Iterator
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import pdist
 from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import Character, CharacterReferenceMember, Face, Picture
@@ -82,6 +84,9 @@ _FEWEST_AT_ONCE = 64
 
 # A table of vectors has pages of its own from this many bytes on: 256 faces.
 _OWN_PAGES = 1 << 20
+
+# A smaller block that a worker thread keeps after a grouping is not worth asking for.
+_KEPT_BY_THREADS = 1 << 19
 
 # A sheet cuts into six panels sharing one source picture; four of a person's
 # pictures from one source is a sheet, not an edit or two.
@@ -286,11 +291,32 @@ def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.n
 def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
     # Between unit vectors the squared distance is twice the cosine distance, and
     # scipy works it out faster. Twice the cut gives the same groups.
-    return fcluster(
-        linkage(units, method="average", metric="sqeuclidean"),
+    pairs = len(units) * (len(units) - 1) // 2
+    labels = fcluster(
+        linkage(pdist(units, "sqeuclidean", out=_table(1, pairs)[0]), method="average"),
         t=2.0 * (1.0 - threshold),
         criterion="distance",
     )
+    _give_back(pairs * 8)
+    return labels
+
+
+def _give_back(size: int) -> None:
+    """Return a block of *size* bytes that this thread just freed to the system.
+
+    ``linkage`` works on its own copy of the distances. On Linux the freed copy
+    stays with the worker thread, one for each thread, until about twice its size
+    is free at the end of that thread's memory. The blocks here pass that limit.
+    Nobody writes to them, so they take no memory themselves.
+    """
+    if size < _KEPT_BY_THREADS or not sys.platform.startswith("linux"):
+        return
+    # No larger than the freed copy: a larger block would raise the limit.
+    block = min(size, 2 << 20)
+    spare = [np.empty(block, np.uint8) for _ in range((2 * size + (8 << 20)) // block)]
+    # A list frees its last item first. The first block has to go first, so that all
+    # of them and the copy are one free piece when the last one goes.
+    spare.reverse()
 
 
 def _cohesion(units: np.ndarray) -> float:

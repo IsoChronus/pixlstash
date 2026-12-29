@@ -1,6 +1,8 @@
 """Face clusters, on synthetic embeddings (no server)."""
 
 import hashlib
+import subprocess
+import sys
 import tracemalloc
 from types import SimpleNamespace
 
@@ -9,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import num_obs_y
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -83,9 +86,9 @@ def test_past_the_bound_a_sample_is_linked_and_the_rest_join_their_group(
     linked = []
     real_linkage = face_clusters.linkage
 
-    def counted_linkage(units, **kwargs):
-        linked.append(len(units))
-        return real_linkage(units, **kwargs)
+    def counted_linkage(distances, **kwargs):
+        linked.append(num_obs_y(distances))
+        return real_linkage(distances, **kwargs)
 
     monkeypatch.setattr(face_clusters, "linkage", counted_linkage)
     monkeypatch.setattr(face_clusters, "_MOST_LINKED", 60, raising=False)
@@ -792,3 +795,51 @@ def test_grouping_many_faces_takes_no_large_block_from_the_c_library():
         tracemalloc.stop()
     assert len(cluster.members) == len(ids) and alone == []
     assert peak < units.nbytes // 2
+
+
+_KEPT_BY_THREE_THREADS = """
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import numpy as np
+
+from pixlstash.services.face_clusters import cluster_faces
+
+vectors = np.random.default_rng(13).standard_normal((1000, 512), np.float32)
+faces = list(enumerate(vectors))
+together = Barrier(3)
+
+
+def look(count):
+    together.wait()
+    cluster_faces(faces[:count])
+
+
+def in_use():
+    with open("/proc/self/statm") as sizes:
+        resident, shared = map(int, sizes.read().split()[1:3])
+    return (resident - shared) * os.sysconf("SC_PAGE_SIZE")
+
+
+with ThreadPoolExecutor(3) as threads:
+    list(threads.map(look, [50] * 3))
+    before = in_use()
+    for _ in range(2):
+        list(threads.map(look, [1000] * 3))
+    print(in_use() - before)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_no_thread_keeps_the_distances_of_a_grouping():
+    """Scipy copies the distances of every pair of faces, 4 MB for 1,000 faces, and
+    each worker thread of the server would keep its freed copy. In a process of its
+    own: large blocks freed earlier change what the C library keeps."""
+    kept = subprocess.run(
+        [sys.executable, "-c", _KEPT_BY_THREE_THREADS],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert int(kept.stdout) < 4_000_000
