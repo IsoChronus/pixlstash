@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/workflow_ghost_service.py b/pixlstash/services/workflow_ghost_service.py
+index 5ec195fdb..9e7692ebf 100644
+--- a/pixlstash/services/workflow_ghost_service.py
++++ b/pixlstash/services/workflow_ghost_service.py
+@@ -270,7 +270,7 @@ def collect_ghost_candidates_in_session(
+     candidates = []
+     # Many pictures share a workflow, so each of its hashes is held once.
+     structural_hashes: dict[str | None, str | None] = {}
+-    for row in chain.from_iterable(rows.partitions(1000)):
++    for row in rows.all():
+         if not row.workflow_instance_hash:
+             continue
+         structural_hash = row.workflow_structural_hash

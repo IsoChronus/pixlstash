@@ -1,0 +1,11 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1061,7 +1061,7 @@
+                 # A second picture of the same path only raises False -> True.
+                 new_row["file_removed"] = new_row["file_removed"] or new_file_removed
+                 owned_path_shas.add(path_sha)
+-            elif new_file_removed and not already_logged[1]:
++            elif new_file_removed:
+                 # A path first logged file_removed=False (protected file kept on
+                 # disk) is now being genuinely hard-deleted. Upgrade the stale flag
+                 # to True so the ledger stays truthful rather than leaving a False

@@ -1,0 +1,18 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index e2ec3f576..f413e512c 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -986,10 +986,9 @@ def purge_rows_in_session(
+     """
+     if not picture_ids:
+         return 0, set(), set(), set()
+-    purgeable = still_scrapheaped_ids_in_session(session, picture_ids)
+-    skipped_ids = {
+-        int(pid) for pid in picture_ids if pid is not None and int(pid) not in purgeable
+-    }
++    requested = {int(pid) for pid in picture_ids if pid is not None}
++    purgeable = still_scrapheaped_ids_in_session(session, list(requested))
++    skipped_ids = requested - purgeable
+     if skipped_ids:
+         logger.warning(
+             "Delete-forever: SKIPPING %d picture id(s) that left the scrapheap "
