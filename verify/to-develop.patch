@@ -1,0 +1,141 @@
+diff --git a/changelog.d/perf-start-files-smaller.md b/changelog.d/perf-start-files-smaller.md
+deleted file mode 100644
+index 3dcf7909e..000000000
+--- a/changelog.d/perf-start-files-smaller.md
++++ /dev/null
+@@ -1,2 +0,0 @@
+-- Changed: PixlStash has less to load each time you open it. Parts of the
+-  interface library that the app never uses are no longer sent to the browser.
+diff --git a/docs/frontend_architecture.md b/docs/frontend_architecture.md
+index e94eedcfe..0352173aa 100644
+--- a/docs/frontend_architecture.md
++++ b/docs/frontend_architecture.md
+@@ -189,7 +189,6 @@ frontend/src/
+ Bootstraps the app:
+ 1. Imports global CSS (`vuetify/styles`, MDI icons, `style.css`, `context-menu.css`).
+ 2. Creates a Vuetify instance with two custom themes: `pixlStashLight` and `pixlStashDark` (full custom colour tokens — sidebar, toolbar, accent, primary, input-background, etc.).
+-   It registers only the components listed in `src/vuetifyComponents.js`, because everything registered here is part of the files the browser loads at start. A template that uses another Vuetify tag either imports it or adds it to that list. `vuetifyComponents.test.js` compares the list with the templates. No Vuetify directive is registered: Vuetify's own components bring theirs.
+ 3. Creates the Vue Router instance (imported from `src/router/index.js`).
+ 4. Mounts `Root` as the top-level component.
+ 
+diff --git a/frontend/src/main.js b/frontend/src/main.js
+index e21531509..620f39d88 100644
+--- a/frontend/src/main.js
++++ b/frontend/src/main.js
+@@ -9,7 +9,8 @@ import { createApp } from "vue";
+ import { createPinia } from "pinia";
+ import { createVuetify } from "vuetify";
+ import { readRememberedTheme } from "./utils/themeMemory";
+-import * as components from "./vuetifyComponents.js";
++import * as components from "vuetify/components";
++import * as directives from "vuetify/directives";
+ import router from "./router/index.js";
+ import { markEnd, markStart } from "./utils/perfMarks.js";
+ import { VMENU_DEFAULTS } from "./utils/menuKeyboard.js";
+@@ -379,6 +380,7 @@ const vuetify = createVuetify({
+   // Enter presses a focused button in a menu (`keepEnterOnMenuButton`).
+   defaults: { VMenu: VMENU_DEFAULTS },
+   components,
++  directives,
+ });
+ 
+ createApp(Root).use(createPinia()).use(vuetify).use(router).mount("#app");
+diff --git a/frontend/src/vuetifyComponents.js b/frontend/src/vuetifyComponents.js
+deleted file mode 100644
+index c6198fb5c..000000000
+--- a/frontend/src/vuetifyComponents.js
++++ /dev/null
+@@ -1,28 +0,0 @@
+-// The Vuetify components a template can use without importing them. The browser
+-// loads each of them, with its styles, before the app shows. A tag missing here
+-// shows nothing. `vuetifyComponents.test.js` keeps this list equal to the
+-// templates.
+-
+-// VApp gives the page's root element the classes `v-layout` and
+-// `v-layout--full-height`. Vuetify keeps their styles with VLayout.
+-import "vuetify/lib/components/VLayout/VLayout.css";
+-
+-export {
+-  VAlert,
+-  VApp,
+-  VCheckbox,
+-  VCheckboxBtn,
+-  VChip,
+-  VIcon,
+-  VMenu,
+-  VOverlay,
+-  VProgressCircular,
+-  VSelect,
+-  VSlider,
+-  VSnackbar,
+-  VSwitch,
+-  VTab,
+-  VTabs,
+-  VWindow,
+-  VWindowItem,
+-} from "vuetify/components";
+diff --git a/frontend/src/vuetifyComponents.test.js b/frontend/src/vuetifyComponents.test.js
+deleted file mode 100644
+index 0431be8c2..000000000
+--- a/frontend/src/vuetifyComponents.test.js
++++ /dev/null
+@@ -1,59 +0,0 @@
+-// Vue looks a tag up by its name at run time when the component's script does
+-// not import it. A name that is not registered shows nothing and only logs a
+-// warning, so the compiled templates are compared with the registered list.
+-
+-import { describe, it, expect } from "vitest";
+-import { readdirSync, readFileSync } from "node:fs";
+-import { join } from "node:path";
+-import { capitalize, camelize } from "vue";
+-import { parse, compileScript, compileTemplate } from "@vue/compiler-sfc";
+-import * as registered from "./vuetifyComponents.js";
+-
+-// vitest runs from the frontend/ package root.
+-const SRC = join(process.cwd(), "src");
+-
+-const LOOKUP = /_resolve(Component|Directive)\("([^"]+)"/g;
+-
+-/** What one template looks up by name: `[kind, name]`, kind as in LOOKUP. */
+-function lookups(path) {
+-  const { descriptor } = parse(readFileSync(path, "utf8"), { filename: path });
+-  if (!descriptor.template) return [];
+-  const { code, errors } = compileTemplate({
+-    source: descriptor.template.content,
+-    filename: path,
+-    id: path,
+-    compilerOptions: {
+-      // Without the script's bindings every imported tag counts as looked up.
+-      bindingMetadata: descriptor.scriptSetup
+-        ? compileScript(descriptor, { id: path }).bindings
+-        : undefined,
+-      inline: true,
+-      prefixIdentifiers: true,
+-    },
+-  });
+-  expect(errors, path).toEqual([]);
+-  return [...code.matchAll(LOOKUP)].map(([, kind, name]) => [kind, name]);
+-}
+-
+-describe("Vuetify components registered for every template", () => {
+-  const used = readdirSync(SRC, { recursive: true })
+-    .filter((file) => file.endsWith(".vue"))
+-    .flatMap((file) =>
+-      lookups(join(SRC, file)).map(([kind, name]) => ({ file, kind, name })),
+-    );
+-
+-  it("are the ones the templates use without an import, and no others", () => {
+-    const vuetify = used
+-      .filter(({ kind }) => kind === "Component")
+-      .map(({ name }) => capitalize(camelize(name)))
+-      .filter((name) => /^V[A-Z]/.test(name));
+-
+-    expect([...new Set(vuetify)].sort()).toEqual(
+-      Object.keys(registered).sort(),
+-    );
+-  });
+-
+-  it("need no registered directive beside them", () => {
+-    expect(used.filter(({ kind }) => kind === "Directive")).toEqual([]);
+-  });
+-});
