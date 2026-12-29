@@ -96,4 +96,30 @@ describe("useSidebarRefresh", () => {
     await nextTick();
     expect(remounted.refreshSidebar).not.toHaveBeenCalled();
   });
+
+  it("tells the sidebar of a change at once, and refreshes it later", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const sidebar = { noteChange: vi.fn(), refreshSidebar: vi.fn() };
+      sidebarRef.value = sidebar;
+
+      api.refreshSidebarPicturesDebounced(true);
+      api.refreshSidebarPicturesDebounced(false);
+      expect(sidebar.noteChange).toHaveBeenCalledTimes(2);
+      expect(sidebar.refreshSidebar).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(800);
+
+      api.refreshSidebarDebounced();
+      expect(sidebar.noteChange).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(150);
+
+      expect(sidebar.noteChange).toHaveBeenCalledTimes(3);
+      expect(sidebar.refreshSidebar.mock.calls).toEqual([
+        [{ changeNoted: true, flashCounts: true }],
+        [{ changeNoted: true }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
