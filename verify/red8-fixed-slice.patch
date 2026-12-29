@@ -1,0 +1,13 @@
+diff --git a/pixlstash/routes/pictures/_face_search.py b/pixlstash/routes/pictures/_face_search.py
+index 605772f8f..f47221e55 100644
+--- a/pixlstash/routes/pictures/_face_search.py
++++ b/pixlstash/routes/pictures/_face_search.py
+@@ -177,7 +177,7 @@ def _score_best_faces(
+     # beside a running background task each return can wait 5 ms.
+     face_matrix = np.frombuffer(bytearray().join(embeddings), dtype=np.float32)
+     face_matrix = face_matrix.reshape(-1, query_dim)  # (F, D)
+-    step = max(_MIN_NORM_ROWS, len(face_matrix) // 8)
++    step = 4096
+     for start in range(0, len(face_matrix), step):
+         rows = face_matrix[start : start + step]
+         rows /= np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-8)

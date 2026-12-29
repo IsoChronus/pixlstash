@@ -1,0 +1,13 @@
+diff --git a/pixlstash/routes/pictures/_face_search.py b/pixlstash/routes/pictures/_face_search.py
+index 605772f8f..47801cc74 100644
+--- a/pixlstash/routes/pictures/_face_search.py
++++ b/pixlstash/routes/pictures/_face_search.py
+@@ -180,7 +180,7 @@ def _score_best_faces(
+     step = max(_MIN_NORM_ROWS, len(face_matrix) // 8)
+     for start in range(0, len(face_matrix), step):
+         rows = face_matrix[start : start + step]
+-        rows /= np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-8)
++        rows /= np.linalg.norm(rows, axis=1, keepdims=True)
+ 
+     sims = np.clip(face_matrix @ query_matrix.T, -1.0, 1.0)  # (F, Q)
+     face_scores = combine_likeness_scores(sims.T, combine)  # (F,)
