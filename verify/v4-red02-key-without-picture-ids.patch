@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -633,7 +633,7 @@
+     # as `np.asarray` does in `_unit`, and it takes about four times as long.
+     digest = 0
+     for face in faces:
+-        digest = hash((digest, face.picture_id, hash(face.vector.tobytes())))
++        digest = hash((digest, hash(face.vector.tobytes())))
+     return threshold, digest
+ 
+ 

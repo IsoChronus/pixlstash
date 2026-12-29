@@ -1,0 +1,13 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -640,9 +640,7 @@
+ def _kept(places: dict, key: tuple, make: Callable):
+     """What *places* holds for *key*, from *make* the first time."""
+     with _PERSON_CLUSTERS_LOCK:
+-        kept = places.pop(key, None)
+-        if kept is not None:
+-            places[key] = kept
++        kept = places.get(key)
+     if kept is None:
+         kept = make()
+         # ponytail: keeps the four keys used last; more if five people's groups are

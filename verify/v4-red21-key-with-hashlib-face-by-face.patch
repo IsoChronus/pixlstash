@@ -1,0 +1,19 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -37,6 +37,7 @@
+ 
+ from __future__ import annotations
+ 
++import hashlib
+ import threading
+ from collections import Counter
+ from dataclasses import dataclass, field
+@@ -633,7 +634,7 @@
+     # as `np.asarray` does in `_unit`, and it takes about four times as long.
+     digest = 0
+     for face in faces:
+-        digest = hash((digest, face.picture_id, hash(face.vector.tobytes())))
++        digest = hash((digest, face.picture_id, hashlib.blake2b(face.vector.tobytes()).digest()))
+     return threshold, digest
+ 
+ 

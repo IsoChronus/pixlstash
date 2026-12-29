@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -674,7 +674,7 @@
+     labels = _kept(
+         _PERSON_LABELS,
+         key or _groups_key(faces, threshold),
+-        lambda: _small(_labels(units, picture_ids, threshold).tolist()),
++        lambda: _labels(units, picture_ids, threshold).astype(np.uint8),
+     )
+     return _grouped(units, picture_ids, labels)
+ 

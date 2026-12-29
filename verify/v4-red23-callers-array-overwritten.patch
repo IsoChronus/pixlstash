@@ -1,0 +1,11 @@
+--- a/pixlstash/services/face_clusters.py
++++ b/pixlstash/services/face_clusters.py
+@@ -119,7 +119,7 @@
+         vectors = block.reshape(len(vectors), -1)
+     arr = np.asarray(vectors, dtype=np.float64)
+     lengths = np.maximum(np.linalg.norm(arr, axis=-1, keepdims=True), 1e-8)
+-    return np.divide(arr, lengths, out=arr if listed else None)
++    return np.divide(arr, lengths, out=arr)
+ 
+ 
+ def centroid(vectors) -> np.ndarray:
