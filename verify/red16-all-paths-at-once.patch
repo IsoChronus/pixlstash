@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 65e02205a..d8f85b802 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1485,7 +1485,7 @@ def other_spellings_in_session(
+     stored_paths = session.connection().execute(
+         select(Picture.file_path).where(Picture.file_path.is_not(None))
+     )
+-    for stored in chain.from_iterable(stored_paths.scalars().partitions(1000)):
++    for stored in stored_paths.scalars().all():
+         key = _match_key(stored.replace("\\", "/"))
+         if key in targets:
+             respelled.setdefault(key, []).append(stored)

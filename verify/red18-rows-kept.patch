@@ -1,0 +1,10 @@
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1541,7 +1541,6 @@
+         rows, no_delete_folder_ids, locked_ids, include_protected, retention_guard
+     )
+     # The plan has all that is needed from here on, so free the rows.
+-    del rows
+     # Before the DELETE: the prompt, the hashes and the paths live on the rows
+     # that are about to stop existing.
+     candidates = collect_ghost_candidates_in_session(session, plan.picture_ids)

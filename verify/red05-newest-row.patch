@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 331a921ec..e76a4f68a 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -917,7 +917,7 @@ def _ledger_rows_by_path(
+     for path_sha, row_id, file_removed in session.exec(
+         select(DeletedFileLog.path_sha, DeletedFileLog.id, DeletedFileLog.file_removed)
+         .where(DeletedFileLog.path_sha.in_(path_shas))
+-        .order_by(DeletedFileLog.path_sha, DeletedFileLog.id)
++        .order_by(DeletedFileLog.path_sha, DeletedFileLog.id.desc())
+     ):
+         rows.setdefault(path_sha, (row_id, file_removed))
+     return rows

@@ -1,0 +1,17 @@
+diff --git a/pixlstash/services/scrapheap_service.py b/pixlstash/services/scrapheap_service.py
+index 331a921ec..83e237cdf 100644
+--- a/pixlstash/services/scrapheap_service.py
++++ b/pixlstash/services/scrapheap_service.py
+@@ -1474,9 +1474,9 @@ def other_spellings_in_session(
+     :func:`remove_picture_files` off the writer thread.
+     """
+     # A dict, because the table of a set can be up to five times as large.
+-    targets = dict.fromkeys(
+-        _match_key(path.replace("\\", "/")) for _, path, _, _ in plan.removal_targets
+-    )
++    targets: dict[str, list[str]] = {}
++    for _, path, _, _ in plan.removal_targets:
++        targets.setdefault(_match_key(path.replace("\\", "/")), []).append(path)
+     if not targets:
+         return {}
+     respelled: dict[str, list[str]] = {}
