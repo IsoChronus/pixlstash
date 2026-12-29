@@ -38,6 +38,8 @@ and for all of the vault's own bookkeeping, so a raw total would measure
 something other than the query under test.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -53,6 +55,7 @@ from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.smart_score_task import SmartScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.smart_score_invalidation import anchor_set_signature
 from pixlstash.vault import Vault
 
 # Substrings that identify each probe's statement among everything else the
@@ -1037,3 +1040,71 @@ def test_likeness_parameters_wait_per_picture_for_quality(tmp_path):
             "the finder must not wait for the other two pictures' quality"
         )
         assert no_row not in _likeness_candidates(vault)
+
+
+# ── the smart score's example pictures ──────────────────────────────────────
+
+
+def test_example_pictures_are_read_from_their_index_in_order(tmp_path):
+    """The two lists the smart score learns from come straight out of an index.
+
+    Every rating reads both twice, and the scorer reads them for every batch.
+    Through ``ix_picture_grid_score`` each read opened and sorted every picture
+    rated 4-5, thousands in a large library, to keep 200.
+    """
+    first = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    moments = [first + timedelta(days=day % 40) for day in range(1000)]
+    with Vault(image_root=str(tmp_path)) as vault:
+        _add_rows(
+            vault,
+            [
+                Picture(
+                    file_path=f"rated-{i}.png",
+                    score=(None, 0, 1, 1, 2, 3, 4, 5)[i % 8],
+                    created_at=moment,
+                    deleted=i % 11 == 0,
+                    image_embedding=None if i % 13 == 0 else bytes([i % 251]) * 8,
+                )
+                for i, moment in enumerate(moments)
+            ],
+        )
+        examples = vault.db.run_immediate_read_task(
+            lambda session: sorted(
+                (
+                    (pic.score, pic.created_at, pic.id, pic.image_embedding)
+                    for pic in session.exec(select(Picture)).all()
+                    if pic.score and not pic.deleted and pic.image_embedding
+                ),
+                key=lambda row: row[:3],
+                reverse=True,
+            )
+        )
+        expected = (
+            [row for row in examples if row[0] >= 4][:200],
+            [row for row in examples if row[0] == 1][:200],
+        )
+        assert [len(rows) for rows in expected] == [200, 200]
+
+        with _StatementRecorder(vault.db._engine, "limit") as rec:
+            signature = vault.db.run_immediate_read_task(anchor_set_signature)
+            data = vault.db.run_immediate_read_task(
+                SmartScoreTask._fetch_score_data, []
+            )
+        assert signature == tuple(
+            tuple((row[2], row[0]) for row in rows) for rows in expected
+        )
+        assert [[tuple(row) for row in rows] for rows in data[:2]] == [
+            [(row[3], row[0]) for row in rows] for rows in expected
+        ]
+
+        reads = [
+            (statement, parameters)
+            for statement, parameters in zip(rec.statements, rec.parameters)
+            if "picture.score" in statement
+        ]
+        assert len(reads) == 4
+        for statement, parameters in reads:
+            plan = _explain(vault, statement, parameters)
+            assert len(plan) == 1 and "ix_picture_smart_score_examples" in plan[0], (
+                f"{statement} is not read from the index in order; plan was {plan}"
+            )

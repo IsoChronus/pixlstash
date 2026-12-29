@@ -1,0 +1,1 @@
+- Rating a picture is quicker in a large library.

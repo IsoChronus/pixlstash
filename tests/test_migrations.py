@@ -17,8 +17,11 @@ import tempfile
 import numpy as np
 import pytest
 from PIL import Image
+from sqlalchemy.dialects import sqlite as sqlite_dialect
+from sqlalchemy.schema import CreateIndex
 from sqlmodel import text
 
+from pixlstash.db_models.picture import Picture
 from tests.utils import MIGRATIONS_DIR, insert_minimal_row, run_alembic
 
 
@@ -3000,6 +3003,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {("character_reference_member", "is_centre")}
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 _DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_smart_score_examples"}
 
 # Columns whose values a data-only migration after 0156 clears, so that a
 # finder computes them again. The 0156 test leaves their values out of its row
@@ -3698,6 +3702,70 @@ def test_0176_adds_reference_centre_to_a_populated_vault():
             assert conn.execute(
                 "SELECT picture_id, is_centre FROM character_reference_member"
             ).fetchall() == [(5, 0)]
+            conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
+            conn.commit()
+        again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert again.returncode == 0, again.stderr
+
+
+def test_0178_indexes_the_rated_pictures_of_a_populated_vault():
+    """The upgrade indexes the rated pictures and keeps every row, the downgrade
+    drops the index, and a re-run is a no-op."""
+    previous = "0177_rebuild_16_bit_grey_picture_data"
+
+    def pictures(conn):
+        return conn.execute(
+            "SELECT id, score, created_at, image_embedding, smart_score"
+            " FROM picture ORDER BY id"
+        ).fetchall()
+
+    def index_sql(conn):
+        return conn.execute(
+            "SELECT sql FROM sqlite_master"
+            " WHERE name = 'ix_picture_smart_score_examples'"
+        ).fetchall()
+
+    declared = next(
+        str(CreateIndex(index).compile(dialect=sqlite_dialect.dialect()))
+        for index in Picture.__table__.indexes
+        if index.name == "ix_picture_smart_score_examples"
+    )
+    # Without the second condition each rating opens every row it reads.
+    assert declared.endswith(
+        "WHERE score IS NOT NULL AND image_embedding IS NOT NULL"
+    ), declared
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            fresh = index_sql(conn)
+        assert fresh == [(declared,)]
+        down = run_alembic(["downgrade", previous], db_url, MIGRATIONS_DIR)
+        assert down.returncode == 0, down.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert index_sql(conn) == []
+            for picture_id, score in enumerate((5, 1, None), start=1):
+                insert_minimal_row(
+                    conn,
+                    "picture",
+                    id=picture_id,
+                    file_path=f"{picture_id}.png",
+                    score=score,
+                    image_embedding=b"\x01" * 8,
+                    smart_score=3.5,
+                )
+            conn.commit()
+            before = pictures(conn)
+        assert len(before) == 3
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert index_sql(conn) == fresh
+            assert pictures(conn) == before
             conn.execute("UPDATE alembic_version SET version_num = ?", (previous,))
             conn.commit()
         again = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)

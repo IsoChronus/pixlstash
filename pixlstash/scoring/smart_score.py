@@ -50,6 +50,7 @@ _BUILTIN_MIN_GOOD = 10
 _BUILTIN_MIN_BAD = 10
 
 
+@functools.cache
 def smart_score_anchor_selects(*columns):
     """Build the scorer's good- and bad-anchor statements over ``columns``.
 
@@ -57,7 +58,8 @@ def smart_score_anchor_selects(*columns):
     (:func:`pixlstash.utils.service.smart_score_invalidation.anchor_set_signature`)
     both read anchors through these statements, so the check sees exactly the
     pictures the scorer learns from. Ties break on id so the lists are
-    deterministic.
+    deterministic. Every rating runs both statements twice, so they are built
+    once, and ``ix_picture_smart_score_examples`` holds the rows in this order.
 
     Args:
         *columns: Columns to select, e.g. ``Picture.image_embedding, Picture.score``.
@@ -75,11 +77,11 @@ def smart_score_anchor_selects(*columns):
     )
     bad = (
         select(*columns)
-        .where(Picture.score <= 1)
-        .where(Picture.score > 0)
+        # Not a range up to 1: then SQLite sorts every picture rated 1.
+        .where(Picture.score == 1)
         .where(Picture.image_embedding.is_not(None))
         .where(Picture.deleted.is_(False))
-        .order_by(Picture.score, desc(Picture.created_at), desc(Picture.id))
+        .order_by(desc(Picture.created_at), desc(Picture.id))
         .limit(200)
     )
     return good, bad

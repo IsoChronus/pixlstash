@@ -851,6 +851,17 @@ class Picture(LibraryScoped, table=True):
             # partial index whose WHERE matches the query's term.
             sqlite_where=text("favourite IS 1"),
         ),
+        # The pictures the smart score learns from
+        # (``smart_score_anchor_selects``), in the order they are read. Each
+        # rating reads both lists twice. Only rated pictures are in the index,
+        # so importing and embedding new ones does not write to it.
+        Index(
+            "ix_picture_smart_score_examples",
+            "deleted",
+            "score",
+            "created_at",
+            sqlite_where=text("score IS NOT NULL AND image_embedding IS NOT NULL"),
+        ),
     )
 
     class Config:
