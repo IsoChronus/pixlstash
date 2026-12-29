@@ -1192,8 +1192,8 @@ def create_router(server) -> APIRouter:
         # The project's identity, not just its id: the file is written between
         # this read and the insert, and a project deleted meanwhile can have its
         # id handed to a new one, which must not receive this upload.
-        created_at = server.vault.db.run_task(
-            project_created_at, project_id, priority=DBPriority.IMMEDIATE
+        created_at = server.vault.db.run_immediate_read_task(
+            project_created_at, project_id
         )
 
         att_dir = _attachments_dir(project_id)

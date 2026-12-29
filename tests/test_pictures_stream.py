@@ -16,6 +16,7 @@ import os
 import tempfile
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
@@ -26,11 +27,19 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
+from pixlstash.db_models import (
+    Character,
+    Face,
+    Picture,
+    PictureSet,
+    PictureStack,
+    Project,
+)
 from pixlstash.db_models.tag import Tag
 from pixlstash.event_types import EventType
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.server import Server
+from pixlstash.services import operation_log_service
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.vault import Vault
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -67,6 +76,26 @@ def shared_server():
         server.close()
         tmp.cleanup()
         gc.collect()
+
+
+@contextmanager
+def _held_writer(server):
+    """Keep the vault's writer busy until the block ends."""
+    release, started = threading.Event(), threading.Event()
+
+    def long_low_slice(_session):
+        started.set()
+        assert release.wait(timeout=20)
+
+    held = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    try:
+        # Generous: the shared server's own background work may be queued ahead.
+        assert started.wait(timeout=20)
+        yield
+        assert held.done() is False
+    finally:
+        release.set()
+        held.result(timeout=5)
 
 
 def _seed_pictures(server, total: int, hidden_every: int | None = None):
@@ -615,6 +644,127 @@ def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
         release_writer.set()
         executor.shutdown(wait=True)
         writer_future.result(timeout=20)
+
+
+def test_opening_an_import_answers_while_the_writer_is_held(shared_server):
+    """The checks before an import skip the writer queue."""
+    client, server = shared_server
+
+    def _insert(session):
+        rows = [
+            PictureSet(name="Held Writer Drop"),
+            PictureSet(name="Held Writer Locked Drop", locked=True),
+            Character(name="Held Writer Drop Person"),
+            Project(name="Held Writer Drop Project"),
+        ]
+        session.add_all(rows)
+        session.commit()
+        return [int(row.id) for row in rows]
+
+    set_id, locked_id, character_id, project_id = server.vault.db.run_task(_insert)
+
+    def _open(**target):
+        return client.post("/pictures/import/staging", json=target)
+
+    with ThreadPoolExecutor(max_workers=5) as executor, _held_writer(server):
+        opened = executor.submit(
+            _open, set_id=set_id, character_id=character_id, project_id=project_id
+        )
+        refused = {
+            name: executor.submit(_open, **{name: 987654})
+            for name in ("set_id", "character_id", "project_id")
+        }
+        locked = executor.submit(_open, set_id=locked_id)
+        assert opened.result(timeout=5).status_code == 200, opened.result().text
+        for name, answer in refused.items():
+            assert answer.result(timeout=5).status_code == 404, name
+        assert locked.result(timeout=5).status_code == 409, locked.result().text
+
+
+def test_a_new_stack_looks_up_its_pictures_while_the_writer_is_held(
+    shared_server, monkeypatch
+):
+    """Only the change itself waits in the writer queue, not the read before it."""
+    client, server = shared_server
+
+    def _insert(session):
+        pictures = [Picture(file_path=f"stack_lookup_{i}.jpg") for i in range(2)]
+        session.add_all(pictures)
+        session.commit()
+        return [int(pic.id) for pic in pictures]
+
+    picture_ids = server.vault.db.run_task(_insert)
+    saving = threading.Event()
+    real_record = operation_log_service.run_recorded_metadata_task
+
+    def record(*args, **kwargs):
+        saving.set()
+        return real_record(*args, **kwargs)
+
+    monkeypatch.setattr(operation_log_service, "run_recorded_metadata_task", record)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with _held_writer(server):
+            answer = executor.submit(
+                client.post, "/stacks", json={"picture_ids": picture_ids}
+            )
+            assert saving.wait(timeout=5)
+        response = answer.result(timeout=20)
+    assert response.status_code == 200, response.text
+    assert sorted(response.json()["picture_ids"]) == picture_ids
+
+
+@pytest.mark.parametrize("into_a_stack", [False, True], ids=["create", "add"])
+def test_a_saved_stack_change_answers_while_the_writer_is_held(
+    shared_server, monkeypatch, into_a_stack
+):
+    """After its own change a stack request reads the result off the writer."""
+    client, server = shared_server
+
+    def _insert(session):
+        pictures = [Picture(file_path=f"stack_once_{i}.jpg") for i in range(3)]
+        session.add_all(pictures)
+        session.commit()
+        return [int(pic.id) for pic in pictures]
+
+    first, second, third = server.vault.db.run_task(_insert)
+    url, picture_ids = "/stacks", [first, second]
+    if into_a_stack:
+        made = client.post(url, json={"picture_ids": [first, second]})
+        assert made.status_code == 200, made.text
+        url, picture_ids = f"/stacks/{made.json()['id']}/members", [third]
+
+    changed, held = threading.Event(), threading.Event()
+    rankings = server.vault.likeness_rankings
+    real_clear = rankings.clear
+
+    def clear_then_wait_until_held():
+        # The routes clear the rankings right after their change is committed.
+        real_clear()
+        changed.set()
+        assert held.wait(timeout=20)
+
+    monkeypatch.setattr(rankings, "clear", clear_then_wait_until_held)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        answer = executor.submit(client.post, url, json={"picture_ids": picture_ids})
+        assert changed.wait(timeout=20)
+        with _held_writer(server):
+            held.set()
+            response = answer.result(timeout=5)
+    assert response.status_code == 200, response.text
+    expected = [first, second, third] if into_a_stack else [first, second]
+    assert sorted(response.json()["picture_ids"]) == expected
+
+
+def test_an_attachment_looks_up_its_project_while_the_writer_is_held(shared_server):
+    """An upload to a project that does not exist is refused at once."""
+    client, server = shared_server
+    with ThreadPoolExecutor(max_workers=1) as executor, _held_writer(server):
+        answer = executor.submit(
+            client.post,
+            "/projects/987654/attachments",
+            files={"file": ("notes.txt", b"notes", "text/plain")},
+        )
+        assert answer.result(timeout=5).status_code == 404
 
 
 def test_stream_continues_when_hidden_tag_post_filter_shrinks_batches():
