@@ -1,0 +1,10 @@
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -432,7 +432,6 @@
+                 )
+                 .where(
+                     Picture.id.in_(changed),
+-                    _StackMate.deleted.is_not(True),
+                     PictureProjectMember.project_id.in_(project_ids),
+                 )
+             ).all()

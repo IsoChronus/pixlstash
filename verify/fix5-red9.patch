@@ -1,0 +1,13 @@
+--- a/pixlstash/services/stack_membership.py
++++ b/pixlstash/services/stack_membership.py
+@@ -113,7 +113,9 @@
+         # SQLite takes the index on ``deleted`` and reads every picture outside
+         # the Scrapheap.
+         members = session.exec(
+-            select(Picture.id, Picture.deleted).where(Picture.stack_id.in_(stack_scope))
++            select(Picture.id, Picture.deleted).where(
++                Picture.stack_id.in_(stack_scope), Picture.deleted.is_(False)
++            )
+         ).all()
+         ids.update(
+             int(pid) for pid, deleted in members if include_deleted or deleted is False

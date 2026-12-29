@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/smart_sets.py b/pixlstash/services/smart_sets.py
+index dcd14c6cf..300273040 100644
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -385,7 +385,7 @@ def member_changes_in_session(
+     held = sorted(members) if joining or leaving else []
+     portions = []
+     for join, leave in zip_longest(
+-        chunked(joining, portion), chunked(leaving, portion), fillvalue=[]
++        chunked(joining, 10**9), chunked(leaving, 10**9), fillvalue=[]
+     ):
+         first, last = min(join[:1] + leave[:1]), max(join[-1:] + leave[-1:])
+         rows = bisect_right(held, last) - bisect_left(held, first)

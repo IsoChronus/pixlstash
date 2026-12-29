@@ -1,0 +1,11 @@
+--- a/pixlstash/services/set_lock_service.py
++++ b/pixlstash/services/set_lock_service.py
+@@ -64,7 +64,7 @@
+     the whole change or after it, and does not wait for other sets. Take it
+     outside the writer thread: its holder waits for the writer.
+     """
+-    return _change_locks.setdefault(int(set_id), threading.Lock())
++    return threading.Lock()
+ 
+ 
+ def _picture_stack_ids(session: Session, picture_ids) -> dict[int, Optional[int]]:

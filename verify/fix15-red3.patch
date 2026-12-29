@@ -1,0 +1,13 @@
+diff --git a/pixlstash/services/smart_sets.py b/pixlstash/services/smart_sets.py
+index dcd14c6cf..45d108ba1 100644
+--- a/pixlstash/services/smart_sets.py
++++ b/pixlstash/services/smart_sets.py
+@@ -430,7 +430,7 @@ def apply_members_in_session(
+     if not as_range or (joining and project_ids):
+         changed = scope_id_subquery(session, ids, name="_pixlstash_smart_changed_ids")
+     rows = (
+-        PictureSetMember.picture_id.between(min(ids), max(ids))
++        PictureSetMember.picture_id.is_not(None)
+         if as_range
+         else PictureSetMember.picture_id.in_(changed)
+     )
