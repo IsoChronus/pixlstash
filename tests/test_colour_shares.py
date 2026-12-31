@@ -238,14 +238,9 @@ def test_the_tagger_input_shows_white_not_the_hidden_red(png_path):
 def _florence(fed: list) -> Florence2Service:
     """Florence-2 without its model: it records each picture it is given."""
     service = Florence2Service(device="cpu")
-    service._model = object()
-
-    def processor(images, **_):
-        fed.extend(images)
-        raise RuntimeError("the pictures are read, nothing more is needed")
-
-    service._processor = processor
-    service._infer_single = fed.append
+    service._model = SimpleNamespace(
+        generate=lambda images, *_, **__: fed.extend(images) or [""] * len(images)
+    )
     return service
 
 
