@@ -41,7 +41,7 @@ from pixlstash.utils.accelerator import (
     physical_memory_mb,
 )
 from pixlstash.utils.atomic_write import replace_file
-from pixlstash.utils.image_processing.pixel_depth import eight_bit
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.model_utils import hub_files_local_first
 from pixlstash.utils.service.caption_utils import sanitise_tag
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -1098,7 +1098,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = []
                 continue
             try:
-                image = eight_bit(Image.open(path_str)).convert("RGB")
+                image = opaque_rgb(Image.open(path_str))
                 image = _squash(image)
             except Exception as exc:
                 logger.warning(
@@ -1157,7 +1157,7 @@ class JoyCaptionPlugin(TaggerPlugin):
                 results[path_str] = None
                 continue
             try:
-                image = eight_bit(Image.open(path_str)).convert("RGB")
+                image = opaque_rgb(Image.open(path_str))
                 image = _squash(image)
             except Exception as exc:
                 logger.warning(

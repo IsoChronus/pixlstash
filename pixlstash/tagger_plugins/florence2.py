@@ -36,7 +36,7 @@ from pixlstash.utils.accelerator import (
 from pixlstash.utils.model_utils import hub_files_local_first
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.utils.image_processing.orientation import exif_transposed
-from pixlstash.utils.image_processing.pixel_depth import eight_bit
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
@@ -435,7 +435,7 @@ class Florence2Service:
                         )
                         break
             else:
-                image = eight_bit(Image.open(image_path)).convert("RGB")
+                image = opaque_rgb(Image.open(image_path))
                 image = _resize_to_max_dim(image, max_dim=640)
                 caption = self._caption_images([image])[0]
                 if caption:
@@ -491,7 +491,7 @@ class Florence2Service:
                     )
                     return {}
                 try:
-                    image = eight_bit(Image.open(image_path)).convert("RGB")
+                    image = opaque_rgb(Image.open(image_path))
                     image = _resize_to_max_dim(image, max_dim=640)
                     valid_items.append((image_path, image))
                 except Exception as image_error:
@@ -701,7 +701,7 @@ class Florence2Service:
                         image = Image.open(image_path)
                         if exif_transpose:
                             image = exif_transposed(image)
-                        image = eight_bit(image).convert("RGB")
+                        image = opaque_rgb(image)
                         fed = _resize_to_max_dim(image, max_dim)
                         valid_items.append((image_path, image.size, fed))
                     except Exception as image_error:
